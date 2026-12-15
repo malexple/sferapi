@@ -8,7 +8,8 @@ public enum Codec {
     DEFLATE(1, "deflate"),
     SPHERE(2, "sphere"),
     SPHERE_CONTEXT(3, "sphere-context"),
-    SPHERE_MATCH(4, "sphere-match");
+    SPHERE_MATCH(4, "sphere-match"),
+    SPHERE_MATCH_ADAPTIVE(5, "sphere-match-adaptive");
 
     private final int id;
     private final String cliName;

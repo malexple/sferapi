@@ -194,6 +194,8 @@ public final class SferaCli {
                 value -> SparCodec.compress(value, SparCodec.Mode.SPHERE_CONTEXT), SparCodec::decompress));
         measurements.add(measure("SPAR-match", original,
                 value -> SparCodec.compress(value, SparCodec.Mode.SPHERE_MATCH), SparCodec::decompress));
+        measurements.add(measure("SPAR-adaptive", original,
+                value -> SparCodec.compress(value, SparCodec.Mode.SPHERE_MATCH_ADAPTIVE), SparCodec::decompress));
         measurements.add(measure("SPAR-auto", original, SparCodec::compress, SparCodec::decompress));
         if (sevenZip != null) {
             measurements.add(measure("7z-LZMA2", original,
@@ -247,22 +249,46 @@ public final class SferaCli {
                     .append(winner.roundtrip() ? "OK" : "FAILED").append("|\n");
         }
 
-        markdown.append("\n## Эффект контекстного и match-кодирования\n\n");
+        markdown.append("\n## Эффект контекстного, match- и adaptive-кодирования\n\n");
         markdown.append("Все размеры в этой таблице включают одинаковый 28-байтовый заголовок SPAR. Отрицательная Δ означает уменьшение размера.\n\n");
-        markdown.append("| Файл | SPAR-sphere | SPAR-context | SPAR-match | Δ match/context | SPAR-deflate | Δ match/deflate | SPAR-auto |\n");
-        markdown.append("|---|---:|---:|---:|---:|---:|---:|---:|\n");
+        markdown.append("| Файл | SPAR-sphere | SPAR-context | SPAR-match | SPAR-adaptive | Δ adaptive/match | SPAR-deflate | Δ adaptive/deflate | SPAR-auto | adaptive, мс | auto, мс |\n");
+        markdown.append("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n");
         for (FileBenchmark benchmark : benchmarks) {
             Measurement sphere = measurement(benchmark, "SPAR-sphere");
             Measurement context = measurement(benchmark, "SPAR-context");
             Measurement match = measurement(benchmark, "SPAR-match");
+            Measurement adaptive = measurement(benchmark, "SPAR-adaptive");
             Measurement deflate = measurement(benchmark, "SPAR-deflate");
             Measurement auto = measurement(benchmark, "SPAR-auto");
             markdown.append('|').append(benchmark.file()).append('|')
-                    .append(sphere.bytes()).append('|').append(context.bytes()).append('|').append(match.bytes()).append('|')
-                    .append(String.format(Locale.ROOT, "%+d", match.bytes() - context.bytes())).append('|')
+                    .append(sphere.bytes()).append('|').append(context.bytes()).append('|')
+                    .append(match.bytes()).append('|').append(adaptive.bytes()).append('|')
+                    .append(String.format(Locale.ROOT, "%+d", adaptive.bytes() - match.bytes())).append('|')
                     .append(deflate.bytes()).append('|')
-                    .append(String.format(Locale.ROOT, "%+d", match.bytes() - deflate.bytes())).append('|')
-                    .append(auto.bytes()).append("|\n");
+                    .append(String.format(Locale.ROOT, "%+d", adaptive.bytes() - deflate.bytes())).append('|')
+                    .append(auto.bytes()).append('|')
+                    .append(String.format(Locale.ROOT, "%.0f", adaptive.encodeMillis())).append('|')
+                    .append(String.format(Locale.ROOT, "%.0f", auto.encodeMillis())).append("|\n");
+        }
+
+        markdown.append("\n## Суммарно по корпусу\n\n");
+        markdown.append("| Метод | Байт | Кодирование, с |\n|---|---:|---:|\n");
+        List<String> totalMethods = new ArrayList<>(List.of(
+                "Deflate", "SPAR-deflate", "SPAR-context", "SPAR-match", "SPAR-adaptive", "SPAR-auto"));
+        if (sevenZip != null) {
+            totalMethods.add("7z-LZMA2");
+            totalMethods.add("7z-PPMd");
+        }
+        for (String method : totalMethods) {
+            long totalBytes = 0;
+            double totalMillis = 0.0;
+            for (FileBenchmark benchmark : benchmarks) {
+                Measurement item = measurement(benchmark, method);
+                totalBytes += item.bytes();
+                totalMillis += item.encodeMillis();
+            }
+            markdown.append('|').append(method).append('|').append(totalBytes).append('|')
+                    .append(String.format(Locale.ROOT, "%.1f", totalMillis / 1000.0)).append("|\n");
         }
 
         markdown.append("\n## Подробные результаты\n");

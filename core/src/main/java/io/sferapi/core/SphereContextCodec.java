@@ -16,16 +16,16 @@ final class SphereContextCodec {
     }
 
     static byte[] compress(byte[] input, int mapId) {
-        return compress(input, mapId, false, null);
+        return compress(input, mapId, false, null, false);
     }
 
     static byte[] compressMatches(byte[] input, int mapId) {
-        byte[] best = compress(input, mapId, true, MatchPolicy.FIXED);
-        byte[] adaptive = compress(input, mapId, true, MatchPolicy.ADAPTIVE_LAZY);
+        byte[] best = compress(input, mapId, true, MatchPolicy.FIXED, false);
+        byte[] adaptive = compress(input, mapId, true, MatchPolicy.ADAPTIVE_LAZY, false);
         if (adaptive.length < best.length) {
             best = adaptive;
         }
-        byte[] optimal = compress(input, mapId, true, MatchPolicy.WINDOW_OPTIMAL);
+        byte[] optimal = compress(input, mapId, true, MatchPolicy.WINDOW_OPTIMAL, false);
         if (optimal.length < best.length) {
             best = optimal;
         }
@@ -33,18 +33,33 @@ final class SphereContextCodec {
     }
 
     static byte[] compressMatchesWindow(byte[] input, int mapId) {
-        return compress(input, mapId, true, MatchPolicy.WINDOW_OPTIMAL);
+        return compress(input, mapId, true, MatchPolicy.WINDOW_OPTIMAL, false);
+    }
+
+    /** Window-optimal parsing with adaptive distance/length coding and repeat-distance cache. */
+    static byte[] compressMatchesAdaptive(byte[] input, int mapId) {
+        return compress(input, mapId, true, MatchPolicy.WINDOW_OPTIMAL, true);
     }
 
     static byte[] decompress(byte[] input, int mapId, int originalSize) throws IOException {
-        return decompress(input, mapId, originalSize, false);
+        return decompress(input, mapId, originalSize, false, false);
     }
 
     static byte[] decompressMatches(byte[] input, int mapId, int originalSize) throws IOException {
-        return decompress(input, mapId, originalSize, true);
+        return decompress(input, mapId, originalSize, true, false);
     }
 
-    private static byte[] compress(byte[] input, int mapId, boolean allowMatches, MatchPolicy matchPolicy) {
+    static byte[] decompressMatchesAdaptive(byte[] input, int mapId, int originalSize) throws IOException {
+        return decompress(input, mapId, originalSize, true, true);
+    }
+
+    private static byte[] compress(
+            byte[] input,
+            int mapId,
+            boolean allowMatches,
+            MatchPolicy matchPolicy,
+            boolean adaptiveMatchCoding
+    ) {
         if (input.length == 0) {
             return new byte[0];
         }
@@ -52,7 +67,8 @@ final class SphereContextCodec {
         int[][] orders = SphereRouteTransform.initialOrders(mapId);
         FrequencyTable[] ranks = createTables(SphereRouteTransform.SYMBOL_COUNT);
         FrequencyTable[] decisions = allowMatches ? createTables(2) : null;
-        MatchFinder matchFinder = allowMatches ? new MatchFinder(input, matchPolicy) : null;
+        MatchCoder matchCoder = allowMatches && adaptiveMatchCoding ? new MatchCoder() : null;
+        MatchFinder matchFinder = allowMatches ? new MatchFinder(input, matchPolicy, matchCoder) : null;
         ArithmeticEncoder encoder = new ArithmeticEncoder();
         int current = -1;
         int position = 0;
@@ -75,8 +91,12 @@ final class SphereContextCodec {
             }
             if (match != null) {
                 encoder.encode(decisions[context], 1);
-                encoder.encodeGamma(match.distance());
-                encoder.encodeGamma(match.length() - MINIMUM_MATCH + 1);
+                if (matchCoder != null) {
+                    matchCoder.encode(encoder, match.distance(), match.length());
+                } else {
+                    encoder.encodeGamma(match.distance());
+                    encoder.encodeGamma(match.length() - MINIMUM_MATCH + 1);
+                }
                 for (int offset = 0; offset < match.length(); offset++) {
                     int target = Byte.toUnsignedInt(input[position + offset]);
                     current = advance(current, target, orders);
@@ -109,7 +129,8 @@ final class SphereContextCodec {
             byte[] input,
             int mapId,
             int originalSize,
-            boolean allowMatches
+            boolean allowMatches,
+            boolean adaptiveMatchCoding
     ) throws IOException {
         if (originalSize == 0) {
             return new byte[0];
@@ -118,6 +139,7 @@ final class SphereContextCodec {
         int[][] orders = SphereRouteTransform.initialOrders(mapId);
         FrequencyTable[] ranks = createTables(SphereRouteTransform.SYMBOL_COUNT);
         FrequencyTable[] decisions = allowMatches ? createTables(2) : null;
+        MatchCoder matchCoder = allowMatches && adaptiveMatchCoding ? new MatchCoder() : null;
         ArithmeticDecoder decoder = new ArithmeticDecoder(input);
         byte[] output = new byte[originalSize];
         int current = -1;
@@ -126,11 +148,20 @@ final class SphereContextCodec {
         while (position < originalSize) {
             int context = current < 0 ? INITIAL_CONTEXT : current;
             if (allowMatches && decoder.decode(decisions[context]) == 1) {
-                int distance = Math.toIntExact(decoder.decodeGamma());
-                long decodedLength = decoder.decodeGamma() + MINIMUM_MATCH - 1L;
-                if (distance > position || decodedLength > originalSize - position) {
+                long decodedDistance;
+                long decodedLength;
+                if (matchCoder != null) {
+                    long[] pair = matchCoder.decode(decoder);
+                    decodedDistance = pair[0];
+                    decodedLength = pair[1];
+                } else {
+                    decodedDistance = decoder.decodeGamma();
+                    decodedLength = decoder.decodeGamma() + MINIMUM_MATCH - 1L;
+                }
+                if (decodedDistance > position || decodedLength > originalSize - position) {
                     throw new IOException("Sphere match exceeds the restored output");
                 }
+                int distance = (int) decodedDistance;
                 int length = (int) decodedLength;
                 for (int offset = 0; offset < length; offset++) {
                     int target = Byte.toUnsignedInt(output[position - distance]);
@@ -192,15 +223,25 @@ final class SphereContextCodec {
 
         private final byte[] input;
         private final MatchPolicy policy;
+        private final MatchCoder matchCoder;
         private final int[] heads = new int[HASH_SIZE];
         private final int[] previous;
 
-        private MatchFinder(byte[] input, MatchPolicy policy) {
+        private MatchFinder(byte[] input, MatchPolicy policy, MatchCoder matchCoder) {
             this.input = input;
             this.policy = policy;
+            this.matchCoder = matchCoder;
             this.previous = new int[input.length];
             Arrays.fill(heads, -1);
             Arrays.fill(previous, -1);
+        }
+
+        /** Estimated bits for distance and length, without the match/literal decision flag. */
+        private double matchBits(int distance, int length) {
+            if (matchCoder != null) {
+                return matchCoder.cost(distance, length);
+            }
+            return gammaBits(distance) + gammaBits(length - MINIMUM_MATCH + 1);
         }
 
         private Match find(
@@ -232,9 +273,7 @@ final class SphereContextCodec {
                         rankCost = length * 4.0;
                     } else {
                         int context = current < 0 ? INITIAL_CONTEXT : current;
-                        matchCost = bitCost(decisions[context], 1)
-                                + gammaBits(distance)
-                                + gammaBits(length - MINIMUM_MATCH + 1);
+                        matchCost = bitCost(decisions[context], 1) + matchBits(distance, length);
                         rankCost = rankCost(position, length, current, orders, ranks, decisions);
                     }
                     double saving = rankCost - matchCost;
@@ -308,11 +347,9 @@ final class SphereContextCodec {
                 costs[offset] = rankCosts[offset] + costs[offset + 1];
                 choiceLengths[offset] = 1;
                 for (Candidate candidate : candidates[offset]) {
-                    int distanceBits = gammaBits(candidate.distance());
                     for (int length = MINIMUM_MATCH; length <= candidate.length(); length++) {
                         double alternative = matchDecisionCosts[offset]
-                                + distanceBits
-                                + gammaBits(length - MINIMUM_MATCH + 1)
+                                + matchBits(candidate.distance(), length)
                                 + costs[offset + length];
                         if (alternative < costs[offset]) {
                             costs[offset] = alternative;
@@ -724,6 +761,89 @@ final class SphereContextCodec {
             bits = (bits << 1) & 0xFF;
             remaining--;
             return bit;
+        }
+    }
+
+    /** Adaptive match distance/length coding with a 4-entry repeat-distance cache. */
+    private static final class MatchCoder {
+        private static final int REPS = 4;
+        private final int[] reps = new int[REPS];
+        private final FrequencyTable source = new FrequencyTable(REPS + 1);
+        private final FrequencyTable distanceBucket = new FrequencyTable(32);
+        private final FrequencyTable[] lengthBucket = {new FrequencyTable(32), new FrequencyTable(32)};
+        private final FrequencyTable uniform = new FrequencyTable(2, false);
+
+        private static int bucket(int value) {
+            return 31 - Integer.numberOfLeadingZeros(value);
+        }
+
+        private int repIndex(int distance) {
+            for (int i = 0; i < REPS; i++) {
+                if (reps[i] == distance) {
+                    return i;
+                }
+            }
+            return -1;
+        }
+
+        /** Estimated bits for a match, without the match/literal decision flag. */
+        private double cost(int distance, int length) {
+            int rep = repIndex(distance);
+            int lengthValue = length - MINIMUM_MATCH + 1;
+            double bits = rep >= 0
+                    ? MatchFinder.bitCost(source, rep)
+                    : MatchFinder.bitCost(source, REPS)
+                    + MatchFinder.bitCost(distanceBucket, bucket(distance)) + bucket(distance);
+            return bits + MatchFinder.bitCost(lengthBucket[rep >= 0 ? 1 : 0], bucket(lengthValue))
+                    + bucket(lengthValue);
+        }
+
+        private void encode(ArithmeticEncoder encoder, int distance, int length) {
+            int rep = repIndex(distance);
+            encoder.encode(source, rep >= 0 ? rep : REPS);
+            if (rep < 0) {
+                writeNumber(encoder, distanceBucket, distance);
+            }
+            writeNumber(encoder, lengthBucket[rep >= 0 ? 1 : 0], length - MINIMUM_MATCH + 1);
+            touch(rep, distance);
+        }
+
+        private long[] decode(ArithmeticDecoder decoder) throws IOException {
+            int symbol = decoder.decode(source);
+            int rep = symbol < REPS ? symbol : -1;
+            long distance = rep >= 0 ? reps[rep] : readNumber(decoder, distanceBucket);
+            if (distance <= 0 || distance > Integer.MAX_VALUE) {
+                throw new IOException("Invalid match distance");
+            }
+            long length = readNumber(decoder, lengthBucket[rep >= 0 ? 1 : 0]) + MINIMUM_MATCH - 1L;
+            touch(rep, (int) distance);
+            return new long[] {distance, length};
+        }
+
+        private void writeNumber(ArithmeticEncoder encoder, FrequencyTable table, int value) {
+            int bucket = bucket(value);
+            encoder.encode(table, bucket);
+            for (int bit = bucket - 1; bit >= 0; bit--) {
+                encoder.encode(uniform, (value >>> bit) & 1);
+            }
+        }
+
+        private long readNumber(ArithmeticDecoder decoder, FrequencyTable table) throws IOException {
+            int bucket = decoder.decode(table);
+            if (bucket > 30) {
+                throw new IOException("Invalid match number");
+            }
+            long value = 1L << bucket;
+            for (int bit = bucket - 1; bit >= 0; bit--) {
+                value |= (long) decoder.decode(uniform) << bit;
+            }
+            return value;
+        }
+
+        private void touch(int rep, int distance) {
+            int last = rep >= 0 ? rep : REPS - 1;
+            System.arraycopy(reps, 0, reps, 1, last);
+            reps[0] = distance;
         }
     }
 }

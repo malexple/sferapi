@@ -57,10 +57,19 @@ class SparCodecTest {
     }
 
     @Test
-    void rejectsCorruption() {
+    void rejectsChecksumCorruption() {
         byte[] archive = SparCodec.compress(TEXT);
-        archive[archive.length - 1] ^= 1;
+        archive[24] ^= 1;
         assertThrows(IOException.class, () -> SparCodec.decompress(archive));
+    }
+
+    @Test
+    void rejectsArithmeticPayloadCorruption() {
+        for (SparCodec.Mode mode : Arrays.asList(SparCodec.Mode.SPHERE_CONTEXT, SparCodec.Mode.SPHERE_MATCH)) {
+            byte[] archive = SparCodec.compress(TEXT, mode);
+            archive[SparCodec.HEADER_SIZE] ^= 0x40;
+            assertThrows(IOException.class, () -> SparCodec.decompress(archive), mode.name());
+        }
     }
 
     @Test

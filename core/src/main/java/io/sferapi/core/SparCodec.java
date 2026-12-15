@@ -6,6 +6,7 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.util.Arrays;
+import java.util.Locale;
 import java.util.zip.CRC32C;
 
 /** SPAR version 1 container and codec selection. */
@@ -20,10 +21,11 @@ public final class SparCodec {
         RAW,
         DEFLATE,
         SPHERE,
-        SPHERE_CONTEXT;
+        SPHERE_CONTEXT,
+        SPHERE_MATCH;
 
         public static Mode parse(String value) {
-            return valueOf(value.trim().toUpperCase());
+            return valueOf(value.trim().replace('-', '_').toUpperCase(Locale.ROOT));
         }
     }
 
@@ -49,7 +51,8 @@ public final class SparCodec {
         if (mode == Mode.AUTO) {
             best = smaller(best, new Candidate(Codec.DEFLATE, 0, DeflateCodec.compress(input)));
         }
-        if (mode == Mode.AUTO || mode == Mode.SPHERE || mode == Mode.SPHERE_CONTEXT) {
+        if (mode == Mode.AUTO || mode == Mode.SPHERE
+                || mode == Mode.SPHERE_CONTEXT || mode == Mode.SPHERE_MATCH) {
             for (int mapId = 0; mapId < SPHERE_MAP_COUNT; mapId++) {
                 if (mode == Mode.AUTO || mode == Mode.SPHERE) {
                     byte[] route = SphereRouteTransform.encode(input, mapId);
@@ -60,6 +63,11 @@ public final class SparCodec {
                     byte[] encoded = SphereContextCodec.compress(input, mapId);
                     Candidate context = new Candidate(Codec.SPHERE_CONTEXT, mapId, encoded);
                     best = smaller(best, context);
+                }
+                if (mode == Mode.AUTO || mode == Mode.SPHERE_MATCH) {
+                    byte[] encoded = SphereContextCodec.compressMatches(input, mapId);
+                    Candidate match = new Candidate(Codec.SPHERE_MATCH, mapId, encoded);
+                    best = smaller(best, match);
                 }
             }
         }
@@ -97,6 +105,9 @@ public final class SparCodec {
             }
             case SPHERE_CONTEXT -> {
                 restored = SphereContextCodec.decompress(payload, info.mapId(), originalSize);
+            }
+            case SPHERE_MATCH -> {
+                restored = SphereContextCodec.decompressMatches(payload, info.mapId(), originalSize);
             }
             default -> throw new IOException("Unsupported codec");
         }

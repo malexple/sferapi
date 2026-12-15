@@ -150,7 +150,7 @@ public final class SferaCli {
     }
 
     private static boolean isSphere(Codec codec) {
-        return codec == Codec.SPHERE || codec == Codec.SPHERE_CONTEXT;
+        return codec == Codec.SPHERE || codec == Codec.SPHERE_CONTEXT || codec == Codec.SPHERE_MATCH;
     }
 
     private static int parseMapId(String value) {
@@ -192,6 +192,8 @@ public final class SferaCli {
                 value -> SparCodec.compress(value, SparCodec.Mode.SPHERE), SparCodec::decompress));
         measurements.add(measure("SPAR-context", original,
                 value -> SparCodec.compress(value, SparCodec.Mode.SPHERE_CONTEXT), SparCodec::decompress));
+        measurements.add(measure("SPAR-match", original,
+                value -> SparCodec.compress(value, SparCodec.Mode.SPHERE_MATCH), SparCodec::decompress));
         measurements.add(measure("SPAR-auto", original, SparCodec::compress, SparCodec::decompress));
         if (sevenZip != null) {
             measurements.add(measure("7z-LZMA2", original,
@@ -245,20 +247,21 @@ public final class SferaCli {
                     .append(winner.roundtrip() ? "OK" : "FAILED").append("|\n");
         }
 
-        markdown.append("\n## Эффект контекстного кодирования\n\n");
+        markdown.append("\n## Эффект контекстного и match-кодирования\n\n");
         markdown.append("Все размеры в этой таблице включают одинаковый 28-байтовый заголовок SPAR. Отрицательная Δ означает уменьшение размера.\n\n");
-        markdown.append("| Файл | SPAR-sphere | SPAR-context | Δ против sphere | SPAR-deflate | Δ против deflate | SPAR-auto |\n");
-        markdown.append("|---|---:|---:|---:|---:|---:|---:|---|\n");
+        markdown.append("| Файл | SPAR-sphere | SPAR-context | SPAR-match | Δ match/context | SPAR-deflate | Δ match/deflate | SPAR-auto |\n");
+        markdown.append("|---|---:|---:|---:|---:|---:|---:|---:|\n");
         for (FileBenchmark benchmark : benchmarks) {
             Measurement sphere = measurement(benchmark, "SPAR-sphere");
             Measurement context = measurement(benchmark, "SPAR-context");
+            Measurement match = measurement(benchmark, "SPAR-match");
             Measurement deflate = measurement(benchmark, "SPAR-deflate");
             Measurement auto = measurement(benchmark, "SPAR-auto");
             markdown.append('|').append(benchmark.file()).append('|')
-                    .append(sphere.bytes()).append('|').append(context.bytes()).append('|')
-                    .append(String.format(Locale.ROOT, "%+d", context.bytes() - sphere.bytes())).append('|')
+                    .append(sphere.bytes()).append('|').append(context.bytes()).append('|').append(match.bytes()).append('|')
+                    .append(String.format(Locale.ROOT, "%+d", match.bytes() - context.bytes())).append('|')
                     .append(deflate.bytes()).append('|')
-                    .append(String.format(Locale.ROOT, "%+d", context.bytes() - deflate.bytes())).append('|')
+                    .append(String.format(Locale.ROOT, "%+d", match.bytes() - deflate.bytes())).append('|')
                     .append(auto.bytes()).append("|\n");
         }
 
@@ -501,9 +504,9 @@ public final class SferaCli {
     }
 
     private static void printUsage() {
-        System.out.println("SferaPi 0.5.0 — SPAR research codec");
+        System.out.println("SferaPi 0.6.0 — SPAR research codec");
         System.out.println("Usage:");
-        System.out.println("  compress <input> <output.spar> [auto|raw|deflate|sphere|sphere-context] [--image sphere.png] [--steps N]");
+        System.out.println("  compress <input> <output.spar> [auto|raw|deflate|sphere|sphere-context|sphere-match] [--image sphere.png] [--steps N]");
         System.out.println("  decompress <input.spar> <output>");
         System.out.println("  visualize <input|archive.spar> <sphere.png> [mapId] [steps]");
         System.out.println("  bench <input> [more inputs...]");

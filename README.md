@@ -14,23 +14,23 @@
 ./gradlew :cli:jar
 ```
 
-Исполняемый jar: `cli/build/libs/cli-0.7.0.jar`.
+Исполняемый jar: `cli/build/libs/cli-0.8.0.jar`.
 
 ## Использование
 
 ```bash
-java -jar cli/build/libs/cli-0.7.0.jar compress input.txt output.spar
-java -jar cli/build/libs/cli-0.7.0.jar compress input.txt output.spar sphere
-java -jar cli/build/libs/cli-0.7.0.jar compress input.txt output.spar sphere-context
-java -jar cli/build/libs/cli-0.7.0.jar compress input.txt output.spar sphere-match
-java -jar cli/build/libs/cli-0.7.0.jar decompress output.spar restored.txt
-java -jar cli/build/libs/cli-0.7.0.jar compress input.txt output.spar sphere --image sphere.png --steps 160
-java -jar cli/build/libs/cli-0.7.0.jar visualize output.spar sphere-from-archive.png
-java -jar cli/build/libs/cli-0.7.0.jar visualize input.txt sphere-map-2.png 2 240
-java -jar cli/build/libs/cli-0.7.0.jar bench input.txt random.bin mixed.bin
-java -jar cli/build/libs/cli-0.7.0.jar report benchmark-data reports/corpus-report.md
-java -jar cli/build/libs/cli-0.7.0.jar route-quality benchmark-data/text/natural-en.txt all
-java -jar cli/build/libs/cli-0.7.0.jar route-report benchmark-data reports/route-quality-report.md
+java -jar cli/build/libs/cli-0.8.0.jar compress input.txt output.spar
+java -jar cli/build/libs/cli-0.8.0.jar compress input.txt output.spar sphere
+java -jar cli/build/libs/cli-0.8.0.jar compress input.txt output.spar sphere-context
+java -jar cli/build/libs/cli-0.8.0.jar compress input.txt output.spar sphere-match
+java -jar cli/build/libs/cli-0.8.0.jar decompress output.spar restored.txt
+java -jar cli/build/libs/cli-0.8.0.jar compress input.txt output.spar sphere --image sphere.png --steps 160
+java -jar cli/build/libs/cli-0.8.0.jar visualize output.spar sphere-from-archive.png
+java -jar cli/build/libs/cli-0.8.0.jar visualize input.txt sphere-map-2.png 2 240
+java -jar cli/build/libs/cli-0.8.0.jar bench input.txt random.bin mixed.bin
+java -jar cli/build/libs/cli-0.8.0.jar report benchmark-data reports/corpus-report.md
+java -jar cli/build/libs/cli-0.8.0.jar route-quality benchmark-data/text/natural-en.txt all
+java -jar cli/build/libs/cli-0.8.0.jar route-report benchmark-data reports/route-quality-report.md
 ```
 
 Режимы `auto`, `raw`, `deflate`, `sphere`, `sphere-context`, `sphere-match`. Команда `bench` сравнивает Raw, Deflate, GZIP, SPAR-deflate, SPAR-sphere, SPAR-context, SPAR-match и SPAR-auto: размер, относительный коэффициент, время кодирования и декодирования, точность round-trip. Если установлен 7-Zip, добавляются 7z-LZMA2 и 7z-PPMd. Путь к исполняемому файлу можно задать через `SFERAPI_7ZIP`. Команда `report` формирует Markdown по всему каталогу тестового корпуса, включая отдельную таблицу различий context, match и Deflate. Это однопроходные прикладные замеры, а не JMH-бенчмарк.
@@ -80,7 +80,11 @@ java -jar cli/build/libs/cli-0.7.0.jar route-report benchmark-data reports/route
 
 Совпадения ищутся по hash chains четырёхбайтовых последовательностей, с просмотром не более 16 кандидатов. После каждого `MATCH` кодер и декодер одинаково проигрывают все его байты через move-to-front, включая перекрывающиеся копии. Поэтому контексты и порядки вершин остаются синхронизированными.
 
-Кодер сравнивает две стратегии и оставляет меньший полный payload. Первая сохраняет исходную эвристику `length * 4` бит. Вторая вычисляет адаптивную стоимость альтернативных `RANK`-токенов по текущим вероятностям, виртуально обновляет частоты и move-to-front на пробном участке до 128 байт, а также применяет lazy matching: текущий `MATCH` откладывается только ради строго более длинного и достаточно выгодного совпадения со следующего байта. Обе стратегии создают один и тот же формат токенов, поэтому выбор не требует флага в архиве и не меняет декодер.
+Кодер сравнивает три стратегии и оставляет меньший полный payload. Первая сохраняет исходную эвристику `length * 4` бит. Вторая вычисляет адаптивную стоимость альтернативных `RANK`-токенов по текущим вероятностям, виртуально обновляет частоты и move-to-front на пробном участке до 128 байт, а также применяет lazy matching: текущий `MATCH` откладывается только ради строго более длинного и достаточно выгодного совпадения со следующего байта.
+
+Третья стратегия разбивает вход на независимые окна по 64 байта. Внутри окна динамическое программирование находит минимальную оценённую стоимость последовательности `RANK`/`MATCH`: перебираются все найденные расстояния и допустимые длины. Сферические ранги предвычисляются для каждой позиции, поскольку не зависят от выбранных токенов. Частоты арифметической модели в пределах окна заморожены на его начало, поэтому parsing оптимален только относительно этой приближённой стоимости, а не глобально адаптивного потока.
+
+Все стратегии создают один и тот же формат токенов, поэтому выбор не требует флага в архиве и не меняет декодер.
 
 Codec ID — `4`; принудительный режим перебирает четыре карты, а `auto` принимает match только если полный архив действительно меньше остальных кандидатов.
 
@@ -106,24 +110,30 @@ Codec ID — `4`; принудительный режим перебирает �
 - Сферический ранг ищется линейно среди 256 вершин.
 - В `sphere` используется готовый Deflate; `sphere-context` и `sphere-match` используют собственный арифметический этап.
 - Match-поиск ограничен 16 кандидатами; адаптивная оценка длинных альтернатив экстраполируется после пробных 128 байт, поэтому возможны регрессии относительно чистого context.
-- Для гарантии неухудшения относительно Match 0.6.0 кодер выполняет две стратегии и выбирает меньший payload; это увеличивает время кодирования и пиковый расход памяти.
+- Для гарантии неухудшения относительно Match 0.7.0 кодер выполняет три стратегии и выбирает меньший payload; это заметно увеличивает время кодирования.
+- Оконный parsing замораживает частоты на начало окна и не разрешает `MATCH` пересекать его границу; это ограничивает оптимальность и создаёт потенциальные потери на длинных повторах.
 - Начальные карты не обучаются на корпусе; адаптация происходит только по уже обработанным переходам.
 - На коротких или малопредсказуемых контекстах обучение частот может стоить больше, чем даёт контекстное разделение.
 - Поддерживается только сжатие без потерь.
 
-## Результаты 0.7.0
+## Результаты 0.8.0
 
-Адаптивная стоимость и lazy matching улучшили Match на 14 файлах из 17; выбор меньшей из двух стратегий устранил регрессии на `mixed-records.bin` и `noise.png`, а случайный файл остался без изменений. Все размеры ниже включают 28-байтовый заголовок SPAR.
+Оконный оптимальный parsing улучшил три файла и не ухудшил остальные относительно Match 0.7.0. Все размеры включают 28-байтовый заголовок SPAR.
 
-- `measurements.csv`: 267256 → 241656 байт против Match 0.6.0; Context всё ещё меньше — 224096, поэтому AUTO выбирает его.
-- Русский текст: 80354 → 77690 байт; raw YUV: 19448 → 18118; английский текст: 348089 → 339226.
-- `events.jsonl`: 98096 → 86792 байта.
-- `mostly-zeros.bin`: 2750 байт против 3009 у SPAR-deflate.
+- `measurements.csv`: 241656 → **217998 байт**. Это меньше Context (224096) и SPAR-deflate (224894), поэтому AUTO впервые выбирает Match для CSV.
+- Английский текст: 339226 → **336214 байт**.
+- SQLite: 142889 → **137955 байт**.
+- Match меньше Context уже на **14 файлах из 17** и меньше SPAR-deflate на **3 файлах**.
+- Остальные 14 файлов сохранили прежний размер благодаря выбору меньшего payload из трёх стратегий.
 
-Match по-прежнему меньше Context на 13 файлах из 17 и меньше SPAR-deflate только на двух. 7-Zip остаётся сильнее: глобальной победы над ним нет. Подробный A/B-замер — в `reports/adaptive-match-experiment-report.md`.
+Полный A/B-замер — в `reports/window-match-experiment-report.md`. 7-Zip остаётся сильнее: глобальной победы над ним нет. Дополнительное Match-кодирование увеличивает время AUTO; текущий приоритет корректности и размера не означает пригодности для потокового или маломощного устройства.
+
+### Результат 0.7.0
+
+Адаптивная стоимость и lazy matching улучшили Match на 14 файлах из 17 относительно 0.6.0. Наиболее важные размеры: русский текст 77690 байт, raw YUV 18118, `events.jsonl` 86792. Полные таблицы — в `reports/adaptive-match-experiment-report.md`.
 
 ### Базовый результат Match 0.6.0
 
-Первая match-модель уже уменьшила Context на 13 файлах из 17, но фиксированная оценка `4 бита/байт` ошибалась на дешёвых контекстных рангах. Наиболее заметной была регрессия `measurements.csv`: 267256 байт против 224096 у Context. Прежние полные таблицы сохранены в `reports/match-experiment-report.md`.
+Первая match-модель уменьшила Context на 13 файлах из 17, но фиксированная оценка `4 бита/байт` ошибалась на дешёвых контекстных рангах. Наиболее заметной была регрессия `measurements.csv`: 267256 байт против 224096 у Context. Прежние полные таблицы сохранены в `reports/match-experiment-report.md`.
 
-Следующий эксперимент — заменить greedy/lazy-выбор ограниченным оптимальным parsing на окне либо улучшить модель стоимости длинных совпадений. Оптимизация начальной карты имеет второй приоритет: адаптивный move-to-front быстро сглаживает различия между четырьмя π-картами.
+Следующий эксперимент — разрешить совпадениям пересекать границы окна и повторно использовать match-кандидатов, проверив одновременно размер и время кодирования. Оптимизация начальной карты имеет второй приоритет: адаптивный move-to-front быстро сглаживает различия между четырьмя π-картами.

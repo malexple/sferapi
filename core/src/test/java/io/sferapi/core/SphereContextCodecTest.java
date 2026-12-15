@@ -73,6 +73,9 @@ class SphereContextCodecTest {
                 byte[] encoded = SphereContextCodec.compressMatches(input, mapId);
                 assertArrayEquals(input, SphereContextCodec.decompressMatches(encoded, mapId, input.length),
                         "match map=" + mapId + ", size=" + input.length);
+                byte[] window = SphereContextCodec.compressMatchesWindow(input, mapId);
+                assertArrayEquals(input, SphereContextCodec.decompressMatches(window, mapId, input.length),
+                        "window map=" + mapId + ", size=" + input.length);
             }
         }
     }

@@ -2,7 +2,9 @@ package io.sferapi.core;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 
 /** Experimental arithmetic coding of sphere ranks with current-vertex contexts. */
 final class SphereContextCodec {
@@ -18,9 +20,20 @@ final class SphereContextCodec {
     }
 
     static byte[] compressMatches(byte[] input, int mapId) {
+        byte[] best = compress(input, mapId, true, MatchPolicy.FIXED);
         byte[] adaptive = compress(input, mapId, true, MatchPolicy.ADAPTIVE_LAZY);
-        byte[] fixed = compress(input, mapId, true, MatchPolicy.FIXED);
-        return adaptive.length <= fixed.length ? adaptive : fixed;
+        if (adaptive.length < best.length) {
+            best = adaptive;
+        }
+        byte[] optimal = compress(input, mapId, true, MatchPolicy.WINDOW_OPTIMAL);
+        if (optimal.length < best.length) {
+            best = optimal;
+        }
+        return best;
+    }
+
+    static byte[] compressMatchesWindow(byte[] input, int mapId) {
+        return compress(input, mapId, true, MatchPolicy.WINDOW_OPTIMAL);
     }
 
     static byte[] decompress(byte[] input, int mapId, int originalSize) throws IOException {
@@ -43,12 +56,19 @@ final class SphereContextCodec {
         ArithmeticEncoder encoder = new ArithmeticEncoder();
         int current = -1;
         int position = 0;
+        ParseWindow window = null;
 
         while (position < input.length) {
             int context = current < 0 ? INITIAL_CONTEXT : current;
-            Match match = allowMatches
-                    ? matchFinder.find(position, current, orders, ranks, decisions)
-                    : null;
+            Match match = null;
+            if (allowMatches && matchPolicy == MatchPolicy.WINDOW_OPTIMAL) {
+                if (window == null || position >= window.end()) {
+                    window = matchFinder.planWindow(position, current, orders, ranks, decisions);
+                }
+                match = window.matches()[position - window.start()];
+            } else if (allowMatches) {
+                match = matchFinder.find(position, current, orders, ranks, decisions);
+            }
             if (match != null && matchPolicy == MatchPolicy.ADAPTIVE_LAZY && matchFinder.preferNext(
                     position, current, orders, ranks, decisions, match)) {
                 match = null;
@@ -61,7 +81,9 @@ final class SphereContextCodec {
                     int target = Byte.toUnsignedInt(input[position + offset]);
                     current = advance(current, target, orders);
                 }
-                matchFinder.insert(position, match.length());
+                if (matchPolicy != MatchPolicy.WINDOW_OPTIMAL) {
+                    matchFinder.insert(position, match.length());
+                }
                 position += match.length();
                 continue;
             }
@@ -69,7 +91,9 @@ final class SphereContextCodec {
             int target = Byte.toUnsignedInt(input[position]);
             if (allowMatches) {
                 encoder.encode(decisions[context], 0);
-                matchFinder.insert(position);
+                if (matchPolicy != MatchPolicy.WINDOW_OPTIMAL) {
+                    matchFinder.insert(position);
+                }
             }
             int rank = current < 0
                     ? target
@@ -146,9 +170,16 @@ final class SphereContextCodec {
     private record Match(int distance, int length, double saving) {
     }
 
+    private record Candidate(int distance, int length) {
+    }
+
+    private record ParseWindow(int start, int end, Match[] matches) {
+    }
+
     private enum MatchPolicy {
         FIXED,
-        ADAPTIVE_LAZY
+        ADAPTIVE_LAZY,
+        WINDOW_OPTIMAL
     }
 
     /** Bounded hash-chain search with an adaptive estimate of the RANK alternative. */
@@ -156,6 +187,7 @@ final class SphereContextCodec {
         private static final int HASH_SIZE = 65_536;
         private static final int MAXIMUM_CANDIDATES = 16;
         private static final int COST_PROBE_LIMIT = 128;
+        private static final int WINDOW_SIZE = 64;
         private static final double LOG_2 = Math.log(2.0);
 
         private final byte[] input;
@@ -214,6 +246,93 @@ final class SphereContextCodec {
                 candidate = previous[candidate];
             }
             return best;
+        }
+
+        private ParseWindow planWindow(
+                int start,
+                int current,
+                int[][] orders,
+                FrequencyTable[] ranks,
+                FrequencyTable[] decisions
+        ) {
+            int end = Math.min(input.length, start + WINDOW_SIZE);
+            int size = end - start;
+            Candidate[][] candidates = new Candidate[size][];
+            double[] rankCosts = new double[size];
+            double[] matchDecisionCosts = new double[size];
+            int[][] changedOrders = new int[SphereRouteTransform.SYMBOL_COUNT][];
+            int simulatedCurrent = current;
+
+            for (int offset = 0; offset < size; offset++) {
+                int position = start + offset;
+                int context = simulatedCurrent < 0 ? INITIAL_CONTEXT : simulatedCurrent;
+                int target = Byte.toUnsignedInt(input[position]);
+                int rank;
+                if (simulatedCurrent < 0) {
+                    rank = target;
+                } else {
+                    int[] order = changedOrders[simulatedCurrent];
+                    if (order == null) {
+                        order = orders[simulatedCurrent].clone();
+                        changedOrders[simulatedCurrent] = order;
+                    }
+                    rank = SphereRouteTransform.rankAndPromote(order, target);
+                }
+                rankCosts[offset] = bitCost(decisions[context], 0) + bitCost(ranks[context], rank);
+                matchDecisionCosts[offset] = bitCost(decisions[context], 1);
+                simulatedCurrent = target;
+
+                List<Candidate> found = new ArrayList<>();
+                if (position + MINIMUM_MATCH <= end) {
+                    int candidate = heads[hash(position)];
+                    for (int depth = 0; candidate >= 0 && depth < MAXIMUM_CANDIDATES; depth++) {
+                        if (matchesAt(position, candidate)) {
+                            int length = MINIMUM_MATCH;
+                            while (position + length < end
+                                    && input[candidate + length] == input[position + length]) {
+                                length++;
+                            }
+                            found.add(new Candidate(position - candidate, length));
+                        }
+                        candidate = previous[candidate];
+                    }
+                }
+                candidates[offset] = found.toArray(Candidate[]::new);
+                insert(position);
+            }
+
+            double[] costs = new double[size + 1];
+            int[] choiceLengths = new int[size];
+            int[] choiceDistances = new int[size];
+            for (int offset = size - 1; offset >= 0; offset--) {
+                costs[offset] = rankCosts[offset] + costs[offset + 1];
+                choiceLengths[offset] = 1;
+                for (Candidate candidate : candidates[offset]) {
+                    int distanceBits = gammaBits(candidate.distance());
+                    for (int length = MINIMUM_MATCH; length <= candidate.length(); length++) {
+                        double alternative = matchDecisionCosts[offset]
+                                + distanceBits
+                                + gammaBits(length - MINIMUM_MATCH + 1)
+                                + costs[offset + length];
+                        if (alternative < costs[offset]) {
+                            costs[offset] = alternative;
+                            choiceLengths[offset] = length;
+                            choiceDistances[offset] = candidate.distance();
+                        }
+                    }
+                }
+            }
+
+            Match[] matches = new Match[size];
+            int offset = 0;
+            while (offset < size) {
+                int length = choiceLengths[offset];
+                if (length >= MINIMUM_MATCH) {
+                    matches[offset] = new Match(choiceDistances[offset], length, 0.0);
+                }
+                offset += length;
+            }
+            return new ParseWindow(start, end, matches);
         }
 
         private boolean preferNext(

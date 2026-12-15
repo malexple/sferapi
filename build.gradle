@@ -1,6 +1,6 @@
 allprojects {
     group = 'io.sferapi'
-    version = '0.1.0'
+    version = '0.2.0'
 
     repositories {
         mavenCentral()
@@ -23,6 +23,7 @@ subprojects {
 
     tasks.withType(Test).configureEach {
         useJUnitPlatform()
+        systemProperty 'java.awt.headless', 'true'
         testLogging {
             events 'passed', 'skipped', 'failed'
         }

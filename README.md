@@ -14,23 +14,34 @@
 ./gradlew :cli:jar
 ```
 
-Исполняемый jar: `cli/build/libs/cli-0.1.0.jar`.
+Исполняемый jar: `cli/build/libs/cli-0.2.0.jar`.
 
 ## Использование
 
 ```bash
-java -jar cli/build/libs/cli-0.1.0.jar compress input.txt output.spar
-java -jar cli/build/libs/cli-0.1.0.jar compress input.txt output.spar sphere
-java -jar cli/build/libs/cli-0.1.0.jar decompress output.spar restored.txt
-java -jar cli/build/libs/cli-0.1.0.jar bench input.txt random.bin mixed.bin
+java -jar cli/build/libs/cli-0.2.0.jar compress input.txt output.spar
+java -jar cli/build/libs/cli-0.2.0.jar compress input.txt output.spar sphere
+java -jar cli/build/libs/cli-0.2.0.jar decompress output.spar restored.txt
+java -jar cli/build/libs/cli-0.2.0.jar compress input.txt output.spar sphere --image sphere.png --steps 160
+java -jar cli/build/libs/cli-0.2.0.jar visualize output.spar sphere-from-archive.png
+java -jar cli/build/libs/cli-0.2.0.jar visualize input.txt sphere-map-2.png 2 240
+java -jar cli/build/libs/cli-0.2.0.jar bench input.txt random.bin mixed.bin
 ```
 
 Режимы `auto`, `raw`, `deflate`, `sphere`. Команда `bench` сравнивает Raw, Deflate, GZIP, SPAR-deflate, SPAR-sphere и SPAR-auto: размер, относительный коэффициент, время кодирования и декодирования, точность round-trip. Это однопроходный прикладной замер, а не JMH-бенчмарк.
 
+## Визуализация
+
+`visualize` принимает исходный файл или `.spar`. Архив перед построением картинки распаковывается и проверяется по CRC32C. Если выбран сферический кодек и `mapId` не указан, используется карта из заголовка. Для остальных режимов по умолчанию показывается карта `0`.
+
+Опция `--steps` управляет числом рёбер маршрута, отображаемых на сфере. Частоты вычисляются по всему файлу, а не только по показанному участку. Подписи ASCII-печатаемых байтов показываются символами, остальные — шестнадцатеричными кодами; это соответствует байтовой модели кодека, включая UTF-8.
+
+Изображение создаётся средствами Java2D без внешних зависимостей и работает в headless-режиме.
+
 ## Структура
 
 - `core` — контейнер, BBP-генератор коротких участков π, сферическое преобразование, Deflate и проверка CRC32C;
-- `cli` — сжатие, восстановление и сравнение файлов.
+- `cli` — сжатие, восстановление, PNG-визуализация и сравнение файлов.
 
 ## Сферическое преобразование
 

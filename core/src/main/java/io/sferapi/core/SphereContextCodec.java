@@ -82,12 +82,18 @@ final class SphereContextCodec {
                     window = matchFinder.planWindow(position, current, orders, ranks, decisions);
                 }
                 match = window.matches()[position - window.start()];
+                if (match != null && position + match.length() == window.end()) {
+                    match = matchFinder.extend(position, match);
+                }
             } else if (allowMatches) {
                 match = matchFinder.find(position, current, orders, ranks, decisions);
             }
             if (match != null && matchPolicy == MatchPolicy.ADAPTIVE_LAZY && matchFinder.preferNext(
                     position, current, orders, ranks, decisions, match)) {
                 match = null;
+            }
+            if (match == null && matchCoder != null && matchPolicy == MatchPolicy.WINDOW_OPTIMAL) {
+                match = matchFinder.findRep(position, current, orders, ranks, decisions, window);
             }
             if (match != null) {
                 encoder.encode(decisions[context], 1);
@@ -105,6 +111,9 @@ final class SphereContextCodec {
                     matchFinder.insert(position, match.length());
                 }
                 position += match.length();
+                if (matchPolicy == MatchPolicy.WINDOW_OPTIMAL) {
+                    matchFinder.ensureInserted(position);
+                }
                 continue;
             }
 
@@ -226,6 +235,7 @@ final class SphereContextCodec {
         private final MatchCoder matchCoder;
         private final int[] heads = new int[HASH_SIZE];
         private final int[] previous;
+        private int nextInsert;
 
         private MatchFinder(byte[] input, MatchPolicy policy, MatchCoder matchCoder) {
             this.input = input;
@@ -347,7 +357,9 @@ final class SphereContextCodec {
                 costs[offset] = rankCosts[offset] + costs[offset + 1];
                 choiceLengths[offset] = 1;
                 for (Candidate candidate : candidates[offset]) {
-                    for (int length = MINIMUM_MATCH; length <= candidate.length(); length++) {
+                    int maxLength = candidate.length();
+                    int length = MINIMUM_MATCH;
+                    while (true) {
                         double alternative = matchDecisionCosts[offset]
                                 + matchBits(candidate.distance(), length)
                                 + costs[offset + length];
@@ -356,6 +368,10 @@ final class SphereContextCodec {
                             choiceLengths[offset] = length;
                             choiceDistances[offset] = candidate.distance();
                         }
+                        if (length >= maxLength) {
+                            break;
+                        }
+                        length = Math.min(nextSampledLength(length), maxLength);
                     }
                 }
             }
@@ -445,6 +461,7 @@ final class SphereContextCodec {
         }
 
         private void insert(int position, int length) {
+            nextInsert = Math.max(nextInsert, position + length);
             for (int offset = 0; offset < length; offset++) {
                 int current = position + offset;
                 if (current + MINIMUM_MATCH > input.length) {
@@ -475,6 +492,78 @@ final class SphereContextCodec {
 
         private static int gammaBits(int value) {
             return 2 * (31 - Integer.numberOfLeadingZeros(value)) + 1;
+        }
+
+        /** Extends a window-limited match to its true length; the distance stays the same. */
+        private Match extend(int position, Match match) {
+            int length = match.length();
+            int source = position - match.distance();
+            while (position + length < input.length && input[source + length] == input[position + length]) {
+                length++;
+            }
+            return length == match.length() ? match : new Match(match.distance(), length, match.saving());
+        }
+
+        /** Bucket edges are the only lengths whose cost differs, so sample them after a short dense prefix. */
+        private static int nextSampledLength(int length) {
+            if (length < MINIMUM_MATCH + 15) {
+                return length + 1;
+            }
+            int value = length - MINIMUM_MATCH + 1;
+            int edge = (Integer.highestOneBit(value) << 1) - 1;
+            int nextValue = value < edge ? edge : (edge << 1) + 1;
+            return nextValue + MINIMUM_MATCH - 1;
+        }
+
+        private void ensureInserted(int upTo) {
+            if (upTo > nextInsert) {
+                insert(nextInsert, upTo - nextInsert);
+            }
+        }
+
+        /** Greedy repeat-distance match from two bytes, judged against the live coder state. */
+        private Match findRep(
+                int position,
+                int current,
+                int[][] orders,
+                FrequencyTable[] ranks,
+                FrequencyTable[] decisions,
+                ParseWindow window
+        ) {
+            if (matchCoder == null) {
+                return null;
+            }
+            int context = current < 0 ? INITIAL_CONTEXT : current;
+            Match best = null;
+            double bestSaving = 0.0;
+            for (int index = 0; index < MatchCoder.REPS; index++) {
+                int distance = matchCoder.rep(index);
+                if (distance <= 0 || distance > position) {
+                    continue;
+                }
+                int source = position - distance;
+                int length = 0;
+                while (position + length < input.length && input[source + length] == input[position + length]) {
+                    length++;
+                }
+                for (int step = 1; step < length && position + step < window.end(); step++) {
+                    if (window.matches()[position + step - window.start()] != null) {
+                        length = step;
+                        break;
+                    }
+                }
+                if (length < MatchCoder.REP_MINIMUM_MATCH) {
+                    continue;
+                }
+                double matchCost = bitCost(decisions[context], 1) + matchCoder.cost(distance, length);
+                double rankCost = rankCost(position, length, current, orders, ranks, decisions);
+                double saving = rankCost - matchCost;
+                if (saving > bestSaving) {
+                    bestSaving = saving;
+                    best = new Match(distance, length, saving);
+                }
+            }
+            return best;
         }
     }
 
@@ -772,6 +861,7 @@ final class SphereContextCodec {
         private final FrequencyTable distanceBucket = new FrequencyTable(32);
         private final FrequencyTable[] lengthBucket = {new FrequencyTable(32), new FrequencyTable(32)};
         private final FrequencyTable uniform = new FrequencyTable(2, false);
+        private static final int REP_MINIMUM_MATCH = 2;
 
         private static int bucket(int value) {
             return 31 - Integer.numberOfLeadingZeros(value);
@@ -789,7 +879,7 @@ final class SphereContextCodec {
         /** Estimated bits for a match, without the match/literal decision flag. */
         private double cost(int distance, int length) {
             int rep = repIndex(distance);
-            int lengthValue = length - MINIMUM_MATCH + 1;
+            int lengthValue = lengthValue(rep, length);
             double bits = rep >= 0
                     ? MatchFinder.bitCost(source, rep)
                     : MatchFinder.bitCost(source, REPS)
@@ -804,7 +894,10 @@ final class SphereContextCodec {
             if (rep < 0) {
                 writeNumber(encoder, distanceBucket, distance);
             }
-            writeNumber(encoder, lengthBucket[rep >= 0 ? 1 : 0], length - MINIMUM_MATCH + 1);
+            if (rep < 0 && length < MINIMUM_MATCH) {
+                throw new IllegalStateException("New-distance match is shorter than the minimum");
+            }
+            writeNumber(encoder, lengthBucket[rep >= 0 ? 1 : 0], lengthValue(rep, length));
             touch(rep, distance);
         }
 
@@ -815,7 +908,7 @@ final class SphereContextCodec {
             if (distance <= 0 || distance > Integer.MAX_VALUE) {
                 throw new IOException("Invalid match distance");
             }
-            long length = readNumber(decoder, lengthBucket[rep >= 0 ? 1 : 0]) + MINIMUM_MATCH - 1L;
+            long length = readNumber(decoder, lengthBucket[rep >= 0 ? 1 : 0]) + (rep >= 0 ? REP_MINIMUM_MATCH : MINIMUM_MATCH) - 1L;
             touch(rep, (int) distance);
             return new long[] {distance, length};
         }
@@ -844,6 +937,14 @@ final class SphereContextCodec {
             int last = rep >= 0 ? rep : REPS - 1;
             System.arraycopy(reps, 0, reps, 1, last);
             reps[0] = distance;
+        }
+
+        private int rep(int index) {
+            return reps[index];
+        }
+
+        private static int lengthValue(int rep, int length) {
+            return rep >= 0 ? length - REP_MINIMUM_MATCH + 1 : length - MINIMUM_MATCH + 1;
         }
     }
 }

@@ -92,4 +92,15 @@ class SphereContextCodecTest {
         assertEquals(Codec.SPHERE_MATCH, SparCodec.inspect(archive).codec());
         assertArrayEquals(input, SparCodec.decompress(archive));
     }
+
+    @Test
+    void adaptiveMatchRoundTripsShortRepeatMatches() throws Exception {
+        StringBuilder builder = new StringBuilder();
+        for (int index = 0; index < 4000; index++) {
+            builder.append("id=").append(index).append(";v=").append(index * 7 % 1000).append(";ok\n");
+        }
+        byte[] input = builder.toString().getBytes(StandardCharsets.US_ASCII);
+        byte[] archive = SparCodec.compress(input, SparCodec.Mode.SPHERE_MATCH_ADAPTIVE);
+        assertArrayEquals(input, SparCodec.decompress(archive));
+    }
 }

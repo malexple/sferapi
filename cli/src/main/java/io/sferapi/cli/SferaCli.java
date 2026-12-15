@@ -4,6 +4,8 @@ import io.sferapi.core.ArchiveInfo;
 import io.sferapi.core.Codec;
 import io.sferapi.core.DeflateCodec;
 import io.sferapi.core.SparCodec;
+import io.sferapi.core.SphereRouteTransform;
+import io.sferapi.core.SphereRouteTransform.RouteMetrics;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -70,6 +72,11 @@ public final class SferaCli {
             case "report" -> {
                 requireArguments(args, 3, 3);
                 writeReport(Path.of(args[1]), Path.of(args[2]), SevenZipRunner.detect().orElse(null));
+            }
+            case "route-quality" -> routeQuality(args);
+            case "route-report" -> {
+                requireArguments(args, 3, 3);
+                writeRouteReport(Path.of(args[1]), Path.of(args[2]));
             }
             default -> throw new IllegalArgumentException("Unknown command: " + args[0]);
         }
@@ -200,18 +207,7 @@ public final class SferaCli {
     }
 
     private static void writeReport(Path corpus, Path output, SevenZipRunner sevenZip) throws Exception {
-        List<Path> files;
-        try (Stream<Path> paths = Files.walk(corpus)) {
-            files = paths.filter(Files::isRegularFile)
-                    .filter(path -> !path.getFileName().toString().equals("manifest.csv"))
-                    .filter(path -> !path.getFileName().toString().equals("README.md"))
-                    .sorted()
-                    .toList();
-        }
-        if (files.isEmpty()) {
-            throw new IllegalArgumentException("No benchmark files found in " + corpus);
-        }
-
+        List<Path> files = corpusFiles(corpus);
         List<FileBenchmark> benchmarks = new ArrayList<>();
         for (Path file : files) {
             byte[] original = Files.readAllBytes(file);
@@ -269,6 +265,168 @@ public final class SferaCli {
         System.out.println("Report: " + output + " (" + benchmarks.size() + " files)");
     }
 
+    private static void routeQuality(String[] args) throws Exception {
+        requireArguments(args, 2, 3);
+        Path input = Path.of(args[1]);
+        byte[] original = Files.readAllBytes(input);
+        List<Integer> mapIds = new ArrayList<>();
+        if (args.length == 3 && !"all".equalsIgnoreCase(args[2])) {
+            mapIds.add(parseMapId(args[2]));
+        } else {
+            for (int mapId = 0; mapId < SparCodec.SPHERE_MAP_COUNT; mapId++) {
+                mapIds.add(mapId);
+            }
+        }
+
+        int rawDeflateBytes = DeflateCodec.compress(original).length;
+        System.out.printf(Locale.ROOT,
+                "%nRoute quality: %s (%d bytes); raw Deflate: %d bytes (%.4f bits/byte)%n",
+                input, original.length, rawDeflateBytes, bitsPerByte(rawDeflateBytes, original.length));
+        System.out.println("Entropy is a zero-order histogram estimate; byte sizes exclude the 28-byte SPAR header.");
+        System.out.printf("%4s %12s %12s %9s %9s %9s %9s %9s %6s %6s %6s %8s %8s %8s%n",
+                "map", "route-B", "deflate-B", "H(source)", "H(rank)", "LEB128", "Deflate",
+                "mean", "p50", "p95", "p99", "rank=0%", "<=7%", ">=128%");
+        for (int mapId : mapIds) {
+            RouteMetrics metrics = SphereRouteTransform.measure(original, mapId);
+            System.out.printf(Locale.ROOT,
+                    "%4d %12d %12d %9.4f %9.4f %9.4f %9.4f %9.3f %6d %6d %6d %8.3f %8.3f %8.3f%n",
+                    mapId, metrics.routeBytes(), metrics.routeDeflateBytes(),
+                    metrics.sourceEntropyBitsPerByte(), metrics.rankEntropyBitsPerByte(),
+                    metrics.leb128BitsPerByte(), metrics.deflateBitsPerByte(), metrics.meanRank(),
+                    metrics.percentile(0.50), metrics.percentile(0.95), metrics.percentile(0.99),
+                    metrics.ranksAtMostPercent(0), metrics.ranksAtMostPercent(7),
+                    100.0 - metrics.ranksAtMostPercent(127));
+        }
+    }
+
+    private static void writeRouteReport(Path corpus, Path output) throws Exception {
+        List<Path> files = corpusFiles(corpus);
+        List<FileRouteQuality> filesQuality = new ArrayList<>();
+        for (Path file : files) {
+            byte[] original = Files.readAllBytes(file);
+            filesQuality.add(new FileRouteQuality(
+                    corpus.relativize(file).toString().replace('\\', '/'),
+                    original.length,
+                    DeflateCodec.compress(original).length,
+                    measureRoutes(original)));
+            System.out.println("Measured route quality " + file);
+        }
+
+        StringBuilder markdown = new StringBuilder();
+        markdown.append("# Отчёт SferaPi о качестве сферического маршрута\n\n");
+        markdown.append("Сформирован: ").append(Instant.now()).append("\n\n");
+        markdown.append("Файлов: **").append(filesQuality.size()).append("**; карт на файл: **")
+                .append(SparCodec.SPHERE_MAP_COUNT).append("**. Измеряется точный маршрут, используемый SPAR v1; ")
+                .append("28-байтовый заголовок SPAR не включён в размеры route и Deflate.\n\n");
+        markdown.append("- Java: `").append(System.getProperty("java.version")).append("`\n");
+        markdown.append("- OS: `").append(System.getProperty("os.name")).append(' ')
+                .append(System.getProperty("os.arch")).append("`\n\n");
+
+        markdown.append("## Методика\n\n")
+                .append("- **H(source)** и **H(rank)** — нулевой порядок энтропии `-Σ p·log₂(p)`, пересчитанный в биты на исходный байт. ")
+                .append("Это оценки гистограмм, а не размер реального архива.\n")
+                .append("- **LEB128** — точная стоимость unsigned LEB128 до Deflate, также в битах на исходный байт.\n")
+                .append("- **Deflate** — точный размер сжатого маршрута в битах на исходный байт. Raw Deflate — тот же кодек непосредственно над исходником.\n")
+                .append("- **P50/P95/P99** — nearest-rank перцентили рангов. Первый байт входит в статистику: он кодируется непосредственно как ранг 0…255.\n")
+                .append("- Диапазоны рангов показывают долю переходов; ранги 128…255 требуют двух байтов LEB128, остальные — одного.\n\n");
+
+        markdown.append("## Сводка: лучшая карта по фактическому Deflate\n\n");
+        markdown.append("| Файл | Исходник | Raw Deflate | Карта | Route Deflate | Δ против Raw | H(source) | H(rank) | LEB128 | Deflate |\n");
+        markdown.append("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n");
+        for (FileRouteQuality file : filesQuality) {
+            RouteMetrics best = bestRoute(file.maps());
+            markdown.append('|').append(file.file()).append('|')
+                    .append(file.originalSize()).append('|').append(file.rawDeflateBytes()).append('|')
+                    .append(best.mapId()).append('|').append(best.routeDeflateBytes()).append('|')
+                    .append(String.format(Locale.ROOT, "%+d", best.routeDeflateBytes() - file.rawDeflateBytes())).append('|')
+                    .append(format(best.sourceEntropyBitsPerByte())).append('|')
+                    .append(format(best.rankEntropyBitsPerByte())).append('|')
+                    .append(format(best.leb128BitsPerByte())).append('|')
+                    .append(format(best.deflateBitsPerByte())).append("|\n");
+        }
+
+        markdown.append("\n## Подробные метрики и распределение рангов\n");
+        for (FileRouteQuality file : filesQuality) {
+            markdown.append("\n### ").append(file.file()).append("\n\n");
+            markdown.append("Исходник: ").append(file.originalSize()).append(" байт; Raw Deflate: ")
+                    .append(file.rawDeflateBytes()).append(" байт.\n\n");
+            markdown.append("| Карта | Средний ранг | P50 | P95 | P99 | rank=0, % | 1–7, % | 8–31, % | 32–127, % | 128–255, % | LEB128 | Deflate |\n");
+            markdown.append("|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n");
+            for (RouteMetrics metrics : file.maps()) {
+                markdown.append('|').append(metrics.mapId()).append('|')
+                        .append(String.format(Locale.ROOT, "%.3f", metrics.meanRank())).append('|')
+                        .append(metrics.percentile(0.50)).append('|')
+                        .append(metrics.percentile(0.95)).append('|')
+                        .append(metrics.percentile(0.99)).append('|')
+                        .append(format(metrics.ranksAtMostPercent(0))).append('|')
+                        .append(format(rankBandPercent(metrics, 1, 7))).append('|')
+                        .append(format(rankBandPercent(metrics, 8, 31))).append('|')
+                        .append(format(rankBandPercent(metrics, 32, 127))).append('|')
+                        .append(format(rankBandPercent(metrics, 128, 255))).append('|')
+                        .append(format(metrics.leb128BitsPerByte())).append('|')
+                        .append(format(metrics.deflateBitsPerByte())).append("|\n");
+            }
+        }
+
+        markdown.append("\n## Границы интерпретации\n\n")
+                .append("Снижение H(rank) относительно H(source) показывает полезное изменение маргинального распределения, но не гарантирует выигрыш после кодирования. ")
+                .append("Deflate дополнительно использует повторяющиеся последовательности, поэтому его размер не обязан совпадать с нулевым порядком энтропии. ")
+                .append("Сравнение карт выполнено на всём корпусе без обучения; выбор лучшей карты по каждому файлу является диагностикой, а не честной оценкой обобщения обученной модели.\n");
+
+        Path absolute = output.toAbsolutePath();
+        if (absolute.getParent() != null) {
+            Files.createDirectories(absolute.getParent());
+        }
+        Files.writeString(output, markdown.toString(), StandardCharsets.UTF_8);
+        System.out.println("Route quality report: " + output + " (" + filesQuality.size() + " files)");
+    }
+
+    private static List<RouteMetrics> measureRoutes(byte[] original) {
+        List<RouteMetrics> metrics = new ArrayList<>();
+        for (int mapId = 0; mapId < SparCodec.SPHERE_MAP_COUNT; mapId++) {
+            metrics.add(SphereRouteTransform.measure(original, mapId));
+        }
+        return List.copyOf(metrics);
+    }
+
+    private static RouteMetrics bestRoute(List<RouteMetrics> metrics) {
+        return metrics.stream()
+                .min(Comparator.comparingInt(RouteMetrics::routeDeflateBytes)
+                        .thenComparingInt(RouteMetrics::mapId))
+                .orElseThrow();
+    }
+
+    private static double rankBandPercent(RouteMetrics metrics, int minimum, int maximum) {
+        if (metrics.inputBytes() == 0) {
+            return 0.0;
+        }
+        long below = minimum == 0 ? 0 : metrics.ranksAtMost(minimum - 1);
+        return 100.0 * (metrics.ranksAtMost(maximum) - below) / metrics.inputBytes();
+    }
+
+    private static String format(double value) {
+        return String.format(Locale.ROOT, "%.4f", value);
+    }
+
+    private static double bitsPerByte(long bytes, int originalSize) {
+        return originalSize == 0 ? 0.0 : bytes * 8.0 / originalSize;
+    }
+
+    private static List<Path> corpusFiles(Path corpus) throws Exception {
+        List<Path> files;
+        try (Stream<Path> paths = Files.walk(corpus)) {
+            files = paths.filter(Files::isRegularFile)
+                    .filter(path -> !path.getFileName().toString().equals("manifest.csv"))
+                    .filter(path -> !path.getFileName().toString().equals("README.md"))
+                    .sorted()
+                    .toList();
+        }
+        if (files.isEmpty()) {
+            throw new IllegalArgumentException("No benchmark files found in " + corpus);
+        }
+        return files;
+    }
+
     private static Measurement measure(String name, byte[] original, Encoder encoder, Decoder decoder) throws Exception {
         long encodeStart = System.nanoTime();
         byte[] encoded = encoder.encode(original);
@@ -306,13 +464,15 @@ public final class SferaCli {
     }
 
     private static void printUsage() {
-        System.out.println("SferaPi 0.3.0 — SPAR research codec");
+        System.out.println("SferaPi 0.4.0 — SPAR research codec");
         System.out.println("Usage:");
         System.out.println("  compress <input> <output.spar> [auto|raw|deflate|sphere] [--image sphere.png] [--steps N]");
         System.out.println("  decompress <input.spar> <output>");
         System.out.println("  visualize <input|archive.spar> <sphere.png> [mapId] [steps]");
         System.out.println("  bench <input> [more inputs...]");
         System.out.println("  report <benchmark-data-directory> <report.md>");
+        System.out.println("  route-quality <input> [mapId|all]");
+        System.out.println("  route-report <benchmark-data-directory> <route-report.md>");
         System.out.println("Optional: set SFERAPI_7ZIP to the 7z/7zz executable.");
     }
 
@@ -336,5 +496,13 @@ public final class SferaCli {
     }
 
     private record FileBenchmark(String file, int originalSize, List<Measurement> measurements) {
+    }
+
+    private record FileRouteQuality(
+            String file,
+            int originalSize,
+            int rawDeflateBytes,
+            List<RouteMetrics> maps
+    ) {
     }
 }

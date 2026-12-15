@@ -14,19 +14,21 @@
 ./gradlew :cli:jar
 ```
 
-Исполняемый jar: `cli/build/libs/cli-0.3.0.jar`.
+Исполняемый jar: `cli/build/libs/cli-0.4.0.jar`.
 
 ## Использование
 
 ```bash
-java -jar cli/build/libs/cli-0.3.0.jar compress input.txt output.spar
-java -jar cli/build/libs/cli-0.3.0.jar compress input.txt output.spar sphere
-java -jar cli/build/libs/cli-0.3.0.jar decompress output.spar restored.txt
-java -jar cli/build/libs/cli-0.3.0.jar compress input.txt output.spar sphere --image sphere.png --steps 160
-java -jar cli/build/libs/cli-0.3.0.jar visualize output.spar sphere-from-archive.png
-java -jar cli/build/libs/cli-0.3.0.jar visualize input.txt sphere-map-2.png 2 240
-java -jar cli/build/libs/cli-0.3.0.jar bench input.txt random.bin mixed.bin
-java -jar cli/build/libs/cli-0.3.0.jar report benchmark-data reports/corpus-report.md
+java -jar cli/build/libs/cli-0.4.0.jar compress input.txt output.spar
+java -jar cli/build/libs/cli-0.4.0.jar compress input.txt output.spar sphere
+java -jar cli/build/libs/cli-0.4.0.jar decompress output.spar restored.txt
+java -jar cli/build/libs/cli-0.4.0.jar compress input.txt output.spar sphere --image sphere.png --steps 160
+java -jar cli/build/libs/cli-0.4.0.jar visualize output.spar sphere-from-archive.png
+java -jar cli/build/libs/cli-0.4.0.jar visualize input.txt sphere-map-2.png 2 240
+java -jar cli/build/libs/cli-0.4.0.jar bench input.txt random.bin mixed.bin
+java -jar cli/build/libs/cli-0.4.0.jar report benchmark-data reports/corpus-report.md
+java -jar cli/build/libs/cli-0.4.0.jar route-quality benchmark-data/text/natural-en.txt all
+java -jar cli/build/libs/cli-0.4.0.jar route-report benchmark-data reports/route-quality-report.md
 ```
 
 Режимы `auto`, `raw`, `deflate`, `sphere`. Команда `bench` сравнивает Raw, Deflate, GZIP, SPAR-deflate, SPAR-sphere и SPAR-auto: размер, относительный коэффициент, время кодирования и декодирования, точность round-trip. Если установлен 7-Zip, добавляются 7z-LZMA2 и 7z-PPMd. Путь к исполняемому файлу можно задать через `SFERAPI_7ZIP`. Команда `report` формирует Markdown по всему каталогу тестового корпуса. Это однопроходные прикладные замеры, а не JMH-бенчмарк.
@@ -36,6 +38,12 @@ java -jar cli/build/libs/cli-0.3.0.jar report benchmark-data reports/corpus-repo
 Каталог `benchmark-data` содержит 17 файлов: естественный и синтетический текст, исходный код, JSONL, CSV, SQLite, смешанные и случайные данные, BMP/PNG/JPEG, raw YUV, H.264 и FFV1. Размеры и SHA-256 перечислены в `benchmark-data/manifest.csv`, состав и команды описаны в `benchmark-data/README.md`.
 
 7-Zip не входит в дистрибутив и не нужен для работы самого SPAR. Он используется только как внешний baseline при наличии установленного `7z`, `7zz` или `7za`.
+
+## Качество маршрута
+
+`route-quality` измеряет одну карту или все четыре: точный размер LEB128 и Deflate, средний ранг, P50/P95/P99, доли диапазонов рангов, нулевой порядок энтропии исходных байтов и рангов. `route-report` выполняет те же измерения рекурсивно по корпусу и формирует Markdown с лучшей картой и подробным распределением по каждому файлу.
+
+Энтропия гистограммы является диагностической оценкой, а не размером реального архива. Размеры маршрута в отчёте не включают 28-байтовый заголовок SPAR; это позволяет отдельно видеть стоимость преобразования и контейнера. Измерение не меняет формат архива и не влияет на совместимость.
 
 ## Визуализация
 
@@ -82,4 +90,4 @@ java -jar cli/build/libs/cli-0.3.0.jar report benchmark-data reports/corpus-repo
 - Начальные карты не обучаются на корпусе; адаптация происходит только по уже обработанным переходам.
 - Поддерживается только сжатие без потерь.
 
-Следующий эксперимент имеет смысл проводить после замеров: оптимизировать общую карту на корпусе, добавить отдельные модели для UTF-8 и двоичных структур, затем улучшить поиск рангов и перейти к потоковому формату.
+По результатам `route-report` следующий эксперимент — измерить условную энтропию рангов с учётом текущей вершины и проверить контекстный энтропийный кодер с отдельной моделью дальних повторов. Оптимизация начальной карты имеет второй приоритет: адаптивный move-to-front быстро сглаживает различия между четырьмя π-картами. После этого имеет смысл добавлять специальные модели для UTF-8, изображений и видео и переходить к потоковому формату.

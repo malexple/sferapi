@@ -1,0 +1,4 @@
+rootProject.name = 'sferapi'
+
+include 'core'
+include 'cli'

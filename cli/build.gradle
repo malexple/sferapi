@@ -1,0 +1,26 @@
+apply plugin: 'application'
+
+dependencies {
+    implementation project(':core')
+}
+
+application {
+    mainClass = 'io.sferapi.cli.SferaCli'
+    applicationName = 'sferapi'
+}
+
+jar {
+    manifest {
+        attributes 'Main-Class': application.mainClass.get()
+    }
+
+    // The CLI has no third-party runtime dependencies; include the core jar
+    // so the resulting artifact can be started directly with java -jar.
+    dependsOn configurations.runtimeClasspath
+    from {
+        configurations.runtimeClasspath.collect { entry ->
+            entry.isDirectory() ? entry : zipTree(entry)
+        }
+    }
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+}

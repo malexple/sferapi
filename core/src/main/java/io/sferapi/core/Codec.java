@@ -1,0 +1,45 @@
+package io.sferapi.core;
+
+import java.util.Locale;
+
+/** Compression methods supported by SPAR format version 1. */
+public enum Codec {
+    RAW(0, "raw"),
+    DEFLATE(1, "deflate"),
+    SPHERE(2, "sphere");
+
+    private final int id;
+    private final String cliName;
+
+    Codec(int id, String cliName) {
+        this.id = id;
+        this.cliName = cliName;
+    }
+
+    public int id() {
+        return id;
+    }
+
+    public String cliName() {
+        return cliName;
+    }
+
+    public static Codec fromId(int id) {
+        for (Codec codec : values()) {
+            if (codec.id == id) {
+                return codec;
+            }
+        }
+        throw new IllegalArgumentException("Unknown SPAR codec id: " + id);
+    }
+
+    public static Codec parse(String value) {
+        String normalized = value.toLowerCase(Locale.ROOT);
+        for (Codec codec : values()) {
+            if (codec.cliName.equals(normalized)) {
+                return codec;
+            }
+        }
+        throw new IllegalArgumentException("Unknown codec: " + value);
+    }
+}

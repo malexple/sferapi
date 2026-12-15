@@ -7,12 +7,16 @@ import io.sferapi.core.SparCodec;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.stream.Stream;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
 
@@ -55,9 +59,17 @@ public final class SferaCli {
                 if (args.length < 2) {
                     throw new IllegalArgumentException("bench requires at least one input file");
                 }
-                for (int index = 1; index < args.length; index++) {
-                    benchmark(Path.of(args[index]));
+                SevenZipRunner sevenZip = SevenZipRunner.detect().orElse(null);
+                if (sevenZip == null) {
+                    System.out.println("7-Zip not found; set SFERAPI_7ZIP to its executable to enable LZMA2/PPMd baselines.");
                 }
+                for (int index = 1; index < args.length; index++) {
+                    benchmark(Path.of(args[index]), sevenZip);
+                }
+            }
+            case "report" -> {
+                requireArguments(args, 3, 3);
+                writeReport(Path.of(args[1]), Path.of(args[2]), SevenZipRunner.detect().orElse(null));
             }
             default -> throw new IllegalArgumentException("Unknown command: " + args[0]);
         }
@@ -88,7 +100,7 @@ public final class SferaCli {
                     if (index >= args.length) {
                         throw new IllegalArgumentException("--steps requires a positive integer");
                     }
-                    steps = parsePositiveInt(args[index++], "steps");
+                    steps = parseNonNegativeInt(args[index++], "steps");
                 }
                 default -> throw new IllegalArgumentException("Unknown compress option: " + args[index - 1]);
             }
@@ -119,7 +131,7 @@ public final class SferaCli {
 
         int defaultMap = archiveInfo != null && archiveInfo.codec() == Codec.SPHERE ? archiveInfo.mapId() : 0;
         int mapId = args.length >= 4 ? parseMapId(args[3]) : defaultMap;
-        int steps = args.length >= 5 ? parsePositiveInt(args[4], "steps") : DEFAULT_VISUALIZATION_STEPS;
+        int steps = args.length >= 5 ? parseNonNegativeInt(args[4], "steps") : DEFAULT_VISUALIZATION_STEPS;
         Path output = Path.of(args[2]);
         SpherePngRenderer.write(output, original, mapId, steps, inputPath.toString(), archiveInfo);
         System.out.printf(Locale.ROOT, "Sphere image: %s; map=%d; bytes=%d; steps=%d%n",
@@ -131,21 +143,18 @@ public final class SferaCli {
     }
 
     private static int parseMapId(String value) {
-        int mapId = parsePositiveInt(value, "map id");
+        int mapId = parseNonNegativeInt(value, "map id");
         if (mapId > 255) {
             throw new IllegalArgumentException("Map id must be in range 0..255");
         }
         return mapId;
     }
 
-    private static int parsePositiveInt(String value, String name) {
+    private static int parseNonNegativeInt(String value, String name) {
         try {
             int parsed = Integer.parseInt(value);
-            if (parsed < 0) {
-                throw new IllegalArgumentException(name + " must be non-negative");
-            }
-            if ("steps".equals(name) && parsed == 0) {
-                throw new IllegalArgumentException("steps must be positive");
+            if (parsed < 0 || ("steps".equals(name) && parsed == 0)) {
+                throw new IllegalArgumentException(name + " must be positive" + ("steps".equals(name) ? "" : " or zero"));
             }
             return parsed;
         } catch (NumberFormatException exception) {
@@ -153,8 +162,14 @@ public final class SferaCli {
         }
     }
 
-    private static void benchmark(Path path) throws Exception {
+    private static void benchmark(Path path, SevenZipRunner sevenZip) throws Exception {
         byte[] original = Files.readAllBytes(path);
+        List<Measurement> measurements = measurements(original, sevenZip);
+        System.out.printf("%nFile: %s (%d bytes)%n", path, original.length);
+        printMeasurements(measurements, original.length);
+    }
+
+    private static List<Measurement> measurements(byte[] original, SevenZipRunner sevenZip) throws Exception {
         List<Measurement> measurements = new ArrayList<>();
         measurements.add(measure("Raw", original, value -> value, value -> value));
         measurements.add(measure("Deflate", original, DeflateCodec::compress,
@@ -165,15 +180,93 @@ public final class SferaCli {
         measurements.add(measure("SPAR-sphere", original,
                 value -> SparCodec.compress(value, SparCodec.Mode.SPHERE), SparCodec::decompress));
         measurements.add(measure("SPAR-auto", original, SparCodec::compress, SparCodec::decompress));
+        if (sevenZip != null) {
+            measurements.add(measure("7z-LZMA2", original,
+                    value -> sevenZip.compress(value, "LZMA2"), sevenZip::decompress));
+            measurements.add(measure("7z-PPMd", original,
+                    value -> sevenZip.compress(value, "PPMd"), sevenZip::decompress));
+        }
+        return measurements;
+    }
 
-        System.out.printf("%nFile: %s (%d bytes)%n", path, original.length);
+    private static void printMeasurements(List<Measurement> measurements, int originalSize) {
         System.out.printf("%-14s %12s %9s %12s %12s %s%n",
                 "method", "bytes", "ratio", "encode ms", "decode ms", "roundtrip");
         for (Measurement measurement : measurements) {
             System.out.printf(Locale.ROOT, "%-14s %12d %9.4f %12.3f %12.3f %s%n",
-                    measurement.name(), measurement.bytes(), ratio(measurement.bytes(), original.length),
+                    measurement.name(), measurement.bytes(), ratio(measurement.bytes(), originalSize),
                     measurement.encodeMillis(), measurement.decodeMillis(), measurement.roundtrip() ? "OK" : "FAILED");
         }
+    }
+
+    private static void writeReport(Path corpus, Path output, SevenZipRunner sevenZip) throws Exception {
+        List<Path> files;
+        try (Stream<Path> paths = Files.walk(corpus)) {
+            files = paths.filter(Files::isRegularFile)
+                    .filter(path -> !path.getFileName().toString().equals("manifest.csv"))
+                    .filter(path -> !path.getFileName().toString().equals("README.md"))
+                    .sorted()
+                    .toList();
+        }
+        if (files.isEmpty()) {
+            throw new IllegalArgumentException("No benchmark files found in " + corpus);
+        }
+
+        List<FileBenchmark> benchmarks = new ArrayList<>();
+        for (Path file : files) {
+            byte[] original = Files.readAllBytes(file);
+            benchmarks.add(new FileBenchmark(corpus.relativize(file).toString().replace('\\', '/'),
+                    original.length, measurements(original, sevenZip)));
+            System.out.println("Measured " + file);
+        }
+
+        StringBuilder markdown = new StringBuilder();
+        markdown.append("# Отчёт SferaPi по тестовому корпусу\n\n");
+        markdown.append("Сформирован: ").append(Instant.now()).append("\n\n");
+        markdown.append("Файлов: **").append(benchmarks.size()).append("**. Коэффициент = сжатый размер / исходный размер; меньше — лучше. ")
+                .append("Все методы проверяются round-trip. Время 7-Zip включает запуск внешнего процесса.\n\n");
+        markdown.append("- Java: `").append(System.getProperty("java.version")).append("`\n");
+        markdown.append("- OS: `").append(System.getProperty("os.name")).append(' ')
+                .append(System.getProperty("os.arch")).append("`\n");
+        markdown.append("- 7-Zip: `").append(sevenZip == null ? "not available" : sevenZip.version()).append("`\n\n");
+
+        markdown.append("## Лучший результат по каждому файлу\n\n");
+        markdown.append("| Файл | Исходник | Метод | Байт | Коэффициент | Round-trip |\n");
+        markdown.append("|---|---:|---|---:|---:|---|\n");
+        for (FileBenchmark benchmark : benchmarks) {
+            Measurement winner = benchmark.measurements().stream()
+                    .min(Comparator.comparingInt(Measurement::bytes)).orElseThrow();
+            markdown.append('|').append(benchmark.file()).append('|')
+                    .append(benchmark.originalSize()).append('|').append(winner.name()).append('|')
+                    .append(winner.bytes()).append('|')
+                    .append(String.format(Locale.ROOT, "%.4f", ratio(winner.bytes(), benchmark.originalSize()))).append('|')
+                    .append(winner.roundtrip() ? "OK" : "FAILED").append("|\n");
+        }
+
+        markdown.append("\n## Подробные результаты\n");
+        for (FileBenchmark benchmark : benchmarks) {
+            markdown.append("\n### ").append(benchmark.file()).append("\n\n");
+            markdown.append("Исходный размер: ").append(benchmark.originalSize()).append(" байт.\n\n");
+            markdown.append("| Метод | Байт | Коэффициент | Кодирование, мс | Декодирование, мс | Round-trip |\n");
+            markdown.append("|---|---:|---:|---:|---:|---|\n");
+            for (Measurement measurement : benchmark.measurements()) {
+                markdown.append('|').append(measurement.name()).append('|').append(measurement.bytes()).append('|')
+                        .append(String.format(Locale.ROOT, "%.4f", ratio(measurement.bytes(), benchmark.originalSize()))).append('|')
+                        .append(String.format(Locale.ROOT, "%.3f", measurement.encodeMillis())).append('|')
+                        .append(String.format(Locale.ROOT, "%.3f", measurement.decodeMillis())).append('|')
+                        .append(measurement.roundtrip() ? "OK" : "FAILED").append("|\n");
+            }
+        }
+        markdown.append("\n## Ограничения сравнения\n\n")
+                .append("Корпус небольшой и частично синтетический. PNG, JPEG, MP4 и FFV1 уже содержат сжатие; BMP и YUV являются сырыми контрольными данными. ")
+                .append("Однопроходные замеры времени не заменяют JMH. Итоговый размер включает контейнеры и их метаданные.\n");
+
+        Path absolute = output.toAbsolutePath();
+        if (absolute.getParent() != null) {
+            Files.createDirectories(absolute.getParent());
+        }
+        Files.writeString(output, markdown.toString(), StandardCharsets.UTF_8);
+        System.out.println("Report: " + output + " (" + benchmarks.size() + " files)");
     }
 
     private static Measurement measure(String name, byte[] original, Encoder encoder, Decoder decoder) throws Exception {
@@ -213,12 +306,14 @@ public final class SferaCli {
     }
 
     private static void printUsage() {
-        System.out.println("SferaPi 0.2.0 — SPAR research codec");
+        System.out.println("SferaPi 0.3.0 — SPAR research codec");
         System.out.println("Usage:");
         System.out.println("  compress <input> <output.spar> [auto|raw|deflate|sphere] [--image sphere.png] [--steps N]");
         System.out.println("  decompress <input.spar> <output>");
         System.out.println("  visualize <input|archive.spar> <sphere.png> [mapId] [steps]");
         System.out.println("  bench <input> [more inputs...]");
+        System.out.println("  report <benchmark-data-directory> <report.md>");
+        System.out.println("Optional: set SFERAPI_7ZIP to the 7z/7zz executable.");
     }
 
     @FunctionalInterface
@@ -238,5 +333,8 @@ public final class SferaCli {
             double decodeMillis,
             boolean roundtrip
     ) {
+    }
+
+    private record FileBenchmark(String file, int originalSize, List<Measurement> measurements) {
     }
 }

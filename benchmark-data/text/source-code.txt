@@ -1,0 +1,1779 @@
+
+
+/* ===== cli/src/main/java/io/sferapi/cli/SevenZipRunner.java ===== */
+package io.sferapi.cli;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
+
+/** Optional external 7-Zip process used only for reproducible baseline measurements. */
+final class SevenZipRunner {
+    private final String executable;
+    private final String version;
+
+    private SevenZipRunner(String executable, String version) {
+        this.executable = executable;
+        this.version = version;
+    }
+
+    static Optional<SevenZipRunner> detect() {
+        String configured = System.getenv("SFERAPI_7ZIP");
+        if (configured != null && !configured.isBlank()) {
+            Optional<SevenZipRunner> runner = probe(configured);
+            if (runner.isPresent()) {
+                return runner;
+            }
+        }
+
+        for (String candidate : List.of("7z", "7zz", "7za",
+                "C:\\Program Files\\7-Zip\\7z.exe",
+                "C:\\Program Files (x86)\\7-Zip\\7z.exe")) {
+            Optional<SevenZipRunner> runner = probe(candidate);
+            if (runner.isPresent()) {
+                return runner;
+            }
+        }
+        return Optional.empty();
+    }
+
+    String version() {
+        return version;
+    }
+
+    byte[] compress(byte[] input, String method) throws Exception {
+        Path directory = Files.createTempDirectory("sferapi-7z-compress-");
+        try {
+            Files.write(directory.resolve("input.bin"), input);
+            Path archive = directory.resolve("archive.7z");
+            List<String> command = new ArrayList<>(List.of(
+                    executable, "a", "-t7z", "-mx=9", "-ms=on", "-m0=" + method,
+                    "-bso0", "-bsp0", archive.toString(), "input.bin"));
+            run(command, directory);
+            return Files.readAllBytes(archive);
+        } finally {
+            deleteRecursively(directory);
+        }
+    }
+
+    byte[] decompress(byte[] archiveBytes) throws Exception {
+        Path directory = Files.createTempDirectory("sferapi-7z-extract-");
+        try {
+            Path archive = directory.resolve("archive.7z");
+            Files.write(archive, archiveBytes);
+            Path extracted = directory.resolve("out");
+            Files.createDirectories(extracted);
+            run(List.of(executable, "x", archive.toString(), "-o" + extracted, "-y", "-bso0", "-bsp0"), directory);
+            Path restored = extracted.resolve("input.bin");
+            if (!Files.isRegularFile(restored)) {
+                throw new IOException("7-Zip did not restore the expected input.bin");
+            }
+            return Files.readAllBytes(restored);
+        } finally {
+            deleteRecursively(directory);
+        }
+    }
+
+    private static Optional<SevenZipRunner> probe(String executable) {
+        try {
+            Process process = new ProcessBuilder(executable, "i")
+                    .redirectErrorStream(true)
+                    .start();
+            byte[] output = process.getInputStream().readNBytes(8192);
+            if (!process.waitFor(10, TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+                return Optional.empty();
+            }
+            String text = new String(output, StandardCharsets.UTF_8).trim();
+            if (process.exitValue() != 0 || !text.contains("7-Zip")) {
+                return Optional.empty();
+            }
+            String firstLine = text.lines().findFirst().orElse("7-Zip");
+            return Optional.of(new SevenZipRunner(executable, firstLine));
+        } catch (Exception exception) {
+            return Optional.empty();
+        }
+    }
+
+    private static void run(List<String> command, Path directory) throws Exception {
+        Process process = new ProcessBuilder(command)
+                .directory(directory.toFile())
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                .redirectError(ProcessBuilder.Redirect.DISCARD)
+                .start();
+        if (!process.waitFor(120, TimeUnit.SECONDS)) {
+            process.destroyForcibly();
+            throw new IOException("7-Zip process timed out");
+        }
+        if (process.exitValue() != 0) {
+            throw new IOException("7-Zip exited with code " + process.exitValue());
+        }
+    }
+
+    private static void deleteRecursively(Path directory) {
+        if (!Files.exists(directory)) {
+            return;
+        }
+        try (Stream<Path> paths = Files.walk(directory)) {
+            paths.sorted(Comparator.reverseOrder()).forEach(path -> {
+                try {
+                    Files.deleteIfExists(path);
+                } catch (IOException ignored) {
+                    // Temporary benchmark files are best-effort cleaned.
+                }
+            });
+        } catch (IOException ignored) {
+            // Temporary benchmark files are best-effort cleaned.
+        }
+    }
+}
+
+
+/* ===== cli/src/main/java/io/sferapi/cli/SferaCli.java ===== */
+package io.sferapi.cli;
+
+import io.sferapi.core.ArchiveInfo;
+import io.sferapi.core.Codec;
+import io.sferapi.core.DeflateCodec;
+import io.sferapi.core.SparCodec;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Locale;
+import java.util.stream.Stream;
+import java.util.zip.GZIPInputStream;
+import java.util.zip.GZIPOutputStream;
+
+/** Command-line entry point for experiments with SPAR. */
+public final class SferaCli {
+    private static final int DEFAULT_VISUALIZATION_STEPS = 160;
+
+    private SferaCli() {
+    }
+
+    public static void main(String[] args) {
+        System.setProperty("java.awt.headless", "true");
+        try {
+            run(args);
+        } catch (Exception exception) {
+            System.err.println("Error: " + exception.getMessage());
+            System.err.println();
+            printUsage();
+            System.exit(1);
+        }
+    }
+
+    private static void run(String[] args) throws Exception {
+        if (args.length == 0 || "help".equals(args[0]) || "--help".equals(args[0])) {
+            printUsage();
+            return;
+        }
+
+        switch (args[0]) {
+            case "compress" -> compress(args);
+            case "decompress" -> {
+                requireArguments(args, 3, 3);
+                byte[] archive = Files.readAllBytes(Path.of(args[1]));
+                byte[] restored = SparCodec.decompress(archive);
+                Files.write(Path.of(args[2]), restored);
+                System.out.printf(Locale.ROOT, "%s: restored %d bytes; CRC32C verified%n", args[2], restored.length);
+            }
+            case "visualize" -> visualize(args);
+            case "bench" -> {
+                if (args.length < 2) {
+                    throw new IllegalArgumentException("bench requires at least one input file");
+                }
+                SevenZipRunner sevenZip = SevenZipRunner.detect().orElse(null);
+                if (sevenZip == null) {
+                    System.out.println("7-Zip not found; set SFERAPI_7ZIP to its executable to enable LZMA2/PPMd baselines.");
+                }
+                for (int index = 1; index < args.length; index++) {
+                    benchmark(Path.of(args[index]), sevenZip);
+                }
+            }
+            case "report" -> {
+                requireArguments(args, 3, 3);
+                writeReport(Path.of(args[1]), Path.of(args[2]), SevenZipRunner.detect().orElse(null));
+            }
+            default -> throw new IllegalArgumentException("Unknown command: " + args[0]);
+        }
+    }
+
+    private static void compress(String[] args) throws Exception {
+        if (args.length < 3) {
+            throw new IllegalArgumentException("compress requires input and output paths");
+        }
+
+        int index = 3;
+        SparCodec.Mode mode = SparCodec.Mode.AUTO;
+        if (index < args.length && !args[index].startsWith("--")) {
+            mode = SparCodec.Mode.parse(args[index++]);
+        }
+
+        Path image = null;
+        int steps = DEFAULT_VISUALIZATION_STEPS;
+        while (index < args.length) {
+            switch (args[index++]) {
+                case "--image" -> {
+                    if (index >= args.length) {
+                        throw new IllegalArgumentException("--image requires a PNG output path");
+                    }
+                    image = Path.of(args[index++]);
+                }
+                case "--steps" -> {
+                    if (index >= args.length) {
+                        throw new IllegalArgumentException("--steps requires a positive integer");
+                    }
+                    steps = parseNonNegativeInt(args[index++], "steps");
+                }
+                default -> throw new IllegalArgumentException("Unknown compress option: " + args[index - 1]);
+            }
+        }
+
+        byte[] original = Files.readAllBytes(Path.of(args[1]));
+        byte[] archive = SparCodec.compress(original, mode);
+        Files.write(Path.of(args[2]), archive);
+        ArchiveInfo info = SparCodec.inspect(archive);
+        System.out.printf(Locale.ROOT,
+                "%s: %d -> %d bytes; codec=%s; map=%d; ratio=%.4f%n",
+                args[1], original.length, archive.length, info.codec().cliName(), info.mapId(),
+                ratio(archive.length, original.length));
+
+        if (image != null) {
+            int mapId = info.codec() == Codec.SPHERE ? info.mapId() : 0;
+            SpherePngRenderer.write(image, original, mapId, steps, args[1], info);
+            System.out.printf(Locale.ROOT, "Sphere image: %s; map=%d; steps=%d%n", image, mapId, steps);
+        }
+    }
+
+    private static void visualize(String[] args) throws Exception {
+        requireArguments(args, 3, 5);
+        Path inputPath = Path.of(args[1]);
+        byte[] input = Files.readAllBytes(inputPath);
+        ArchiveInfo archiveInfo = isSpar(input) ? SparCodec.inspect(input) : null;
+        byte[] original = archiveInfo == null ? input : SparCodec.decompress(input);
+
+        int defaultMap = archiveInfo != null && archiveInfo.codec() == Codec.SPHERE ? archiveInfo.mapId() : 0;
+        int mapId = args.length >= 4 ? parseMapId(args[3]) : defaultMap;
+        int steps = args.length >= 5 ? parseNonNegativeInt(args[4], "steps") : DEFAULT_VISUALIZATION_STEPS;
+        Path output = Path.of(args[2]);
+        SpherePngRenderer.write(output, original, mapId, steps, inputPath.toString(), archiveInfo);
+        System.out.printf(Locale.ROOT, "Sphere image: %s; map=%d; bytes=%d; steps=%d%n",
+                output, mapId, original.length, steps);
+    }
+
+    private static boolean isSpar(byte[] input) {
+        return input.length >= 4 && input[0] == 'S' && input[1] == 'P' && input[2] == 'A' && input[3] == 'R';
+    }
+
+    private static int parseMapId(String value) {
+        int mapId = parseNonNegativeInt(value, "map id");
+        if (mapId > 255) {
+            throw new IllegalArgumentException("Map id must be in range 0..255");
+        }
+        return mapId;
+    }
+
+    private static int parseNonNegativeInt(String value, String name) {
+        try {
+            int parsed = Integer.parseInt(value);
+            if (parsed < 0 || ("steps".equals(name) && parsed == 0)) {
+                throw new IllegalArgumentException(name + " must be positive" + ("steps".equals(name) ? "" : " or zero"));
+            }
+            return parsed;
+        } catch (NumberFormatException exception) {
+            throw new IllegalArgumentException("Invalid " + name + ": " + value, exception);
+        }
+    }
+
+    private static void benchmark(Path path, SevenZipRunner sevenZip) throws Exception {
+        byte[] original = Files.readAllBytes(path);
+        List<Measurement> measurements = measurements(original, sevenZip);
+        System.out.printf("%nFile: %s (%d bytes)%n", path, original.length);
+        printMeasurements(measurements, original.length);
+    }
+
+    private static List<Measurement> measurements(byte[] original, SevenZipRunner sevenZip) throws Exception {
+        List<Measurement> measurements = new ArrayList<>();
+        measurements.add(measure("Raw", original, value -> value, value -> value));
+        measurements.add(measure("Deflate", original, DeflateCodec::compress,
+                value -> DeflateCodec.decompress(value, original.length)));
+        measurements.add(measure("GZIP", original, SferaCli::gzip, SferaCli::gunzip));
+        measurements.add(measure("SPAR-deflate", original,
+                value -> SparCodec.compress(value, SparCodec.Mode.DEFLATE), SparCodec::decompress));
+        measurements.add(measure("SPAR-sphere", original,
+                value -> SparCodec.compress(value, SparCodec.Mode.SPHERE), SparCodec::decompress));
+        measurements.add(measure("SPAR-auto", original, SparCodec::compress, SparCodec::decompress));
+        if (sevenZip != null) {
+            measurements.add(measure("7z-LZMA2", original,
+                    value -> sevenZip.compress(value, "LZMA2"), sevenZip::decompress));
+            measurements.add(measure("7z-PPMd", original,
+                    value -> sevenZip.compress(value, "PPMd"), sevenZip::decompress));
+        }
+        return measurements;
+    }
+
+    private static void printMeasurements(List<Measurement> measurements, int originalSize) {
+        System.out.printf("%-14s %12s %9s %12s %12s %s%n",
+                "method", "bytes", "ratio", "encode ms", "decode ms", "roundtrip");
+        for (Measurement measurement : measurements) {
+            System.out.printf(Locale.ROOT, "%-14s %12d %9.4f %12.3f %12.3f %s%n",
+                    measurement.name(), measurement.bytes(), ratio(measurement.bytes(), originalSize),
+                    measurement.encodeMillis(), measurement.decodeMillis(), measurement.roundtrip() ? "OK" : "FAILED");
+        }
+    }
+
+    private static void writeReport(Path corpus, Path output, SevenZipRunner sevenZip) throws Exception {
+        List<Path> files;
+        try (Stream<Path> paths = Files.walk(corpus)) {
+            files = paths.filter(Files::isRegularFile)
+                    .filter(path -> !path.getFileName().toString().equals("manifest.csv"))
+                    .filter(path -> !path.getFileName().toString().equals("README.md"))
+                    .sorted()
+                    .toList();
+        }
+        if (files.isEmpty()) {
+            throw new IllegalArgumentException("No benchmark files found in " + corpus);
+        }
+
+        List<FileBenchmark> benchmarks = new ArrayList<>();
+        for (Path file : files) {
+            byte[] original = Files.readAllBytes(file);
+            benchmarks.add(new FileBenchmark(corpus.relativize(file).toString().replace('\\', '/'),
+                    original.length, measurements(original, sevenZip)));
+            System.out.println("Measured " + file);
+        }
+
+        StringBuilder markdown = new StringBuilder();
+        markdown.append("# Отчёт SferaPi по тестовому корпусу\n\n");
+        markdown.append("Сформирован: ").append(Instant.now()).append("\n\n");
+        markdown.append("Файлов: **").append(benchmarks.size()).append("**. Коэффициент = сжатый размер / исходный размер; меньше — лучше. ")
+                .append("Все методы проверяются round-trip. Время 7-Zip включает запуск внешнего процесса.\n\n");
+        markdown.append("- Java: `").append(System.getProperty("java.version")).append("`\n");
+        markdown.append("- OS: `").append(System.getProperty("os.name")).append(' ')
+                .append(System.getProperty("os.arch")).append("`\n");
+        markdown.append("- 7-Zip: `").append(sevenZip == null ? "not available" : sevenZip.version()).append("`\n\n");
+
+        markdown.append("## Лучший результат по каждому файлу\n\n");
+        markdown.append("| Файл | Исходник | Метод | Байт | Коэффициент | Round-trip |\n");
+        markdown.append("|---|---:|---|---:|---:|---|\n");
+        for (FileBenchmark benchmark : benchmarks) {
+            Measurement winner = benchmark.measurements().stream()
+                    .min(Comparator.comparingInt(Measurement::bytes)).orElseThrow();
+            markdown.append('|').append(benchmark.file()).append('|')
+                    .append(benchmark.originalSize()).append('|').append(winner.name()).append('|')
+                    .append(winner.bytes()).append('|')
+                    .append(String.format(Locale.ROOT, "%.4f", ratio(winner.bytes(), benchmark.originalSize()))).append('|')
+                    .append(winner.roundtrip() ? "OK" : "FAILED").append("|\n");
+        }
+
+        markdown.append("\n## Подробные результаты\n");
+        for (FileBenchmark benchmark : benchmarks) {
+            markdown.append("\n### ").append(benchmark.file()).append("\n\n");
+            markdown.append("Исходный размер: ").append(benchmark.originalSize()).append(" байт.\n\n");
+            markdown.append("| Метод | Байт | Коэффициент | Кодирование, мс | Декодирование, мс | Round-trip |\n");
+            markdown.append("|---|---:|---:|---:|---:|---|\n");
+            for (Measurement measurement : benchmark.measurements()) {
+                markdown.append('|').append(measurement.name()).append('|').append(measurement.bytes()).append('|')
+                        .append(String.format(Locale.ROOT, "%.4f", ratio(measurement.bytes(), benchmark.originalSize()))).append('|')
+                        .append(String.format(Locale.ROOT, "%.3f", measurement.encodeMillis())).append('|')
+                        .append(String.format(Locale.ROOT, "%.3f", measurement.decodeMillis())).append('|')
+                        .append(measurement.roundtrip() ? "OK" : "FAILED").append("|\n");
+            }
+        }
+        markdown.append("\n## Ограничения сравнения\n\n")
+                .append("Корпус небольшой и частично синтетический. PNG, JPEG, MP4 и FFV1 уже содержат сжатие; BMP и YUV являются сырыми контрольными данными. ")
+                .append("Однопроходные замеры времени не заменяют JMH. Итоговый размер включает контейнеры и их метаданные.\n");
+
+        Path absolute = output.toAbsolutePath();
+        if (absolute.getParent() != null) {
+            Files.createDirectories(absolute.getParent());
+        }
+        Files.writeString(output, markdown.toString(), StandardCharsets.UTF_8);
+        System.out.println("Report: " + output + " (" + benchmarks.size() + " files)");
+    }
+
+    private static Measurement measure(String name, byte[] original, Encoder encoder, Decoder decoder) throws Exception {
+        long encodeStart = System.nanoTime();
+        byte[] encoded = encoder.encode(original);
+        double encodeMillis = (System.nanoTime() - encodeStart) / 1_000_000.0;
+
+        long decodeStart = System.nanoTime();
+        byte[] decoded = decoder.decode(encoded);
+        double decodeMillis = (System.nanoTime() - decodeStart) / 1_000_000.0;
+
+        return new Measurement(name, encoded.length, encodeMillis, decodeMillis, Arrays.equals(original, decoded));
+    }
+
+    private static byte[] gzip(byte[] input) throws Exception {
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        try (GZIPOutputStream gzip = new GZIPOutputStream(output)) {
+            gzip.write(input);
+        }
+        return output.toByteArray();
+    }
+
+    private static byte[] gunzip(byte[] input) throws Exception {
+        try (GZIPInputStream gzip = new GZIPInputStream(new ByteArrayInputStream(input))) {
+            return gzip.readAllBytes();
+        }
+    }
+
+    private static double ratio(long compressed, long original) {
+        return original == 0 ? 0.0 : (double) compressed / original;
+    }
+
+    private static void requireArguments(String[] args, int minimum, int maximum) {
+        if (args.length < minimum || args.length > maximum) {
+            throw new IllegalArgumentException("Invalid number of arguments for " + args[0]);
+        }
+    }
+
+    private static void printUsage() {
+        System.out.println("SferaPi 0.3.0 — SPAR research codec");
+        System.out.println("Usage:");
+        System.out.println("  compress <input> <output.spar> [auto|raw|deflate|sphere] [--image sphere.png] [--steps N]");
+        System.out.println("  decompress <input.spar> <output>");
+        System.out.println("  visualize <input|archive.spar> <sphere.png> [mapId] [steps]");
+        System.out.println("  bench <input> [more inputs...]");
+        System.out.println("  report <benchmark-data-directory> <report.md>");
+        System.out.println("Optional: set SFERAPI_7ZIP to the 7z/7zz executable.");
+    }
+
+    @FunctionalInterface
+    private interface Encoder {
+        byte[] encode(byte[] input) throws Exception;
+    }
+
+    @FunctionalInterface
+    private interface Decoder {
+        byte[] decode(byte[] input) throws Exception;
+    }
+
+    private record Measurement(
+            String name,
+            int bytes,
+            double encodeMillis,
+            double decodeMillis,
+            boolean roundtrip
+    ) {
+    }
+
+    private record FileBenchmark(String file, int originalSize, List<Measurement> measurements) {
+    }
+}
+
+
+/* ===== cli/src/main/java/io/sferapi/cli/SpherePngRenderer.java ===== */
+package io.sferapi.cli;
+
+import io.sferapi.core.ArchiveInfo;
+import io.sferapi.core.SphereRouteTransform;
+import io.sferapi.core.SphereRouteTransform.Vertex;
+
+import javax.imageio.ImageIO;
+import java.awt.BasicStroke;
+import java.awt.Color;
+import java.awt.Font;
+import java.awt.GradientPaint;
+import java.awt.Graphics2D;
+import java.awt.RenderingHints;
+import java.awt.geom.Ellipse2D;
+import java.awt.image.BufferedImage;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+
+/** Dependency-free PNG rendering of the actual byte-to-sphere mapping. */
+final class SpherePngRenderer {
+    private static final int WIDTH = 1600;
+    private static final int HEIGHT = 1000;
+    private static final double CENTER_X = 455;
+    private static final double CENTER_Y = 520;
+    private static final double RADIUS = 390;
+
+    private record Projected(int symbol, double x, double y, double depth) {
+    }
+
+    private SpherePngRenderer() {
+    }
+
+    static void write(
+            Path output,
+            byte[] data,
+            int mapId,
+            int maxSteps,
+            String sourceName,
+            ArchiveInfo archiveInfo
+    ) throws IOException {
+        if (maxSteps < 1) {
+            throw new IllegalArgumentException("Visualization steps must be positive");
+        }
+
+        int[] frequencies = frequencies(data);
+        Projected[] bySymbol = project(SphereRouteTransform.vertices(mapId));
+        BufferedImage image = new BufferedImage(WIDTH, HEIGHT, BufferedImage.TYPE_INT_ARGB);
+        Graphics2D graphics = image.createGraphics();
+        try {
+            configure(graphics);
+            paintBackground(graphics);
+            paintSphere(graphics);
+            paintRoute(graphics, data, bySymbol, maxSteps);
+            paintVertices(graphics, bySymbol, frequencies);
+            paintLabels(graphics, bySymbol, frequencies);
+            paintSidePanel(graphics, data, mapId, maxSteps, sourceName, archiveInfo, frequencies);
+            paintLegend(graphics);
+        } finally {
+            graphics.dispose();
+        }
+
+        Path absolute = output.toAbsolutePath();
+        if (absolute.getParent() != null) {
+            Files.createDirectories(absolute.getParent());
+        }
+        if (!ImageIO.write(image, "png", output.toFile())) {
+            throw new IOException("PNG writer is not available");
+        }
+    }
+
+    private static void configure(Graphics2D graphics) {
+        graphics.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+        graphics.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+        graphics.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY);
+    }
+
+    private static void paintBackground(Graphics2D graphics) {
+        graphics.setPaint(new GradientPaint(0, 0, new Color(7, 14, 29), WIDTH, HEIGHT, new Color(17, 28, 49)));
+        graphics.fillRect(0, 0, WIDTH, HEIGHT);
+        graphics.setColor(new Color(235, 243, 255));
+        graphics.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 34));
+        graphics.drawString("SferaPi / SPAR", 42, 58);
+        graphics.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 17));
+        graphics.setColor(new Color(146, 167, 198));
+        graphics.drawString("Spherical byte map · π-seeded geometry · adaptive route", 44, 88);
+    }
+
+    private static void paintSphere(Graphics2D graphics) {
+        graphics.setStroke(new BasicStroke(1.4f));
+        graphics.setColor(new Color(83, 129, 177, 120));
+        graphics.draw(new Ellipse2D.Double(CENTER_X - RADIUS, CENTER_Y - RADIUS, RADIUS * 2, RADIUS * 2));
+        graphics.setColor(new Color(83, 129, 177, 65));
+        graphics.draw(new Ellipse2D.Double(CENTER_X - RADIUS, CENTER_Y - 105, RADIUS * 2, 210));
+        graphics.draw(new Ellipse2D.Double(CENTER_X - 145, CENTER_Y - RADIUS, 290, RADIUS * 2));
+        graphics.setStroke(new BasicStroke(1.0f, BasicStroke.CAP_BUTT, BasicStroke.JOIN_ROUND, 1.0f,
+                new float[]{4, 9}, 0));
+        graphics.drawLine((int) (CENTER_X - RADIUS), (int) CENTER_Y, (int) (CENTER_X + RADIUS), (int) CENTER_Y);
+        graphics.setStroke(new BasicStroke(1.0f));
+    }
+
+    private static Projected[] project(List<Vertex> vertices) {
+        double yaw = Math.toRadians(-28);
+        double pitch = Math.toRadians(18);
+        double cosYaw = Math.cos(yaw);
+        double sinYaw = Math.sin(yaw);
+        double cosPitch = Math.cos(pitch);
+        double sinPitch = Math.sin(pitch);
+        Projected[] projected = new Projected[vertices.size()];
+
+        for (Vertex vertex : vertices) {
+            double rotatedX = cosYaw * vertex.x() + sinYaw * vertex.z();
+            double rotatedZ = -sinYaw * vertex.x() + cosYaw * vertex.z();
+            double rotatedY = cosPitch * vertex.y() - sinPitch * rotatedZ;
+            double depth = sinPitch * vertex.y() + cosPitch * rotatedZ;
+            double perspective = 0.94 + 0.06 * depth;
+            double x = CENTER_X + rotatedX * RADIUS * perspective;
+            double y = CENTER_Y - rotatedY * RADIUS * perspective;
+            projected[vertex.symbol()] = new Projected(vertex.symbol(), x, y, depth);
+        }
+        return projected;
+    }
+
+    private static void paintRoute(Graphics2D graphics, byte[] data, Projected[] bySymbol, int maxSteps) {
+        int routePoints = Math.min(data.length, maxSteps + 1);
+        graphics.setStroke(new BasicStroke(1.6f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+        for (int index = 1; index < routePoints; index++) {
+            Projected from = bySymbol[Byte.toUnsignedInt(data[index - 1])];
+            Projected to = bySymbol[Byte.toUnsignedInt(data[index])];
+            double averageDepth = (from.depth() + to.depth()) / 2.0;
+            int alpha = (int) Math.round(45 + 135 * (averageDepth + 1.0) / 2.0);
+            float progress = (float) index / Math.max(1, routePoints - 1);
+            int red = (int) Math.round(45 + 100 * progress);
+            int green = (int) Math.round(220 - 70 * progress);
+            graphics.setColor(new Color(red, green, 255, alpha));
+            graphics.drawLine((int) from.x(), (int) from.y(), (int) to.x(), (int) to.y());
+        }
+        graphics.setStroke(new BasicStroke(1.0f));
+    }
+
+    private static void paintVertices(Graphics2D graphics, Projected[] bySymbol, int[] frequencies) {
+        List<Projected> sorted = new ArrayList<>(List.of(bySymbol));
+        sorted.sort(Comparator.comparingDouble(Projected::depth));
+        for (Projected point : sorted) {
+            boolean used = frequencies[point.symbol()] > 0;
+            boolean front = point.depth() > 0;
+            double size = used ? (front ? 9 : 6) : (front ? 4.5 : 3.0);
+            Color color = used
+                    ? new Color(70, 224, 238, front ? 240 : 90)
+                    : new Color(126, 151, 181, front ? 130 : 45);
+            graphics.setColor(color);
+            graphics.fill(new Ellipse2D.Double(point.x() - size / 2, point.y() - size / 2, size, size));
+        }
+    }
+
+    private static void paintLabels(Graphics2D graphics, Projected[] bySymbol, int[] frequencies) {
+        List<Integer> symbols = mostFrequent(frequencies, 28);
+        graphics.setFont(new Font(Font.MONOSPACED, Font.BOLD, 13));
+        for (int symbol : symbols) {
+            Projected point = bySymbol[symbol];
+            if (point.depth() < -0.25) {
+                continue;
+            }
+            String label = symbolLabel(symbol);
+            graphics.setColor(new Color(3, 8, 18, 220));
+            graphics.drawString(label, (int) point.x() + 7, (int) point.y() - 5);
+            graphics.setColor(new Color(240, 248, 255, 235));
+            graphics.drawString(label, (int) point.x() + 6, (int) point.y() - 6);
+        }
+    }
+
+    private static void paintSidePanel(
+            Graphics2D graphics,
+            byte[] data,
+            int mapId,
+            int maxSteps,
+            String sourceName,
+            ArchiveInfo archiveInfo,
+            int[] frequencies
+    ) {
+        int usedSymbols = 0;
+        for (int frequency : frequencies) {
+            if (frequency > 0) {
+                usedSymbols++;
+            }
+        }
+        int routePoints = Math.min(data.length, maxSteps + 1);
+
+        graphics.setColor(new Color(15, 28, 48, 235));
+        graphics.fillRoundRect(900, 125, 655, 790, 24, 24);
+        graphics.setColor(new Color(56, 78, 108));
+        graphics.drawRoundRect(900, 125, 655, 790, 24, 24);
+
+        graphics.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 22));
+        graphics.setColor(new Color(232, 241, 253));
+        graphics.drawString("Map and route", 935, 175);
+        graphics.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 15));
+        graphics.setColor(new Color(155, 178, 208));
+
+        int y = 215;
+        y = detail(graphics, "source", abbreviate(sourceName, 54), y);
+        y = detail(graphics, "map id", Integer.toString(mapId), y);
+        y = detail(graphics, "input", data.length + " bytes", y);
+        y = detail(graphics, "used symbols", usedSymbols + " / 256", y);
+        y = detail(graphics, "route", routePoints + " vertices / " + Math.max(0, routePoints - 1) + " edges", y);
+        if (archiveInfo != null) {
+            y = detail(graphics, "archive", archiveInfo.codec().cliName() + ", " + archiveInfo.storedSize() + " payload bytes", y);
+        }
+
+        graphics.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 18));
+        graphics.setColor(new Color(232, 241, 253));
+        graphics.drawString("Most frequent byte symbols", 935, 425);
+        graphics.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 14));
+        List<Integer> top = mostFrequent(frequencies, 10);
+        int maximum = top.isEmpty() ? 1 : frequencies[top.getFirst()];
+        y = 460;
+        for (int symbol : top) {
+            graphics.setColor(new Color(185, 204, 228));
+            graphics.drawString(symbolLabel(symbol), 938, y + 13);
+            int width = Math.max(2, (int) Math.round(390.0 * frequencies[symbol] / maximum));
+            graphics.setColor(new Color(42, 75, 106));
+            graphics.fillRoundRect(995, y, 400, 16, 8, 8);
+            graphics.setColor(new Color(54, 204, 221));
+            graphics.fillRoundRect(995, y, width, 16, 8, 8);
+            graphics.setColor(new Color(185, 204, 228));
+            graphics.drawString(Integer.toString(frequencies[symbol]), 1410, y + 13);
+            y += 28;
+        }
+
+        graphics.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 18));
+        graphics.setColor(new Color(232, 241, 253));
+        graphics.drawString("Input preview", 935, 770);
+        graphics.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 14));
+        graphics.setColor(new Color(155, 178, 208));
+        String preview = preview(data);
+        int offset = 0;
+        y = 803;
+        while (offset < preview.length() && y < 890) {
+            int end = Math.min(preview.length(), offset + 48);
+            graphics.drawString(preview.substring(offset, end), 935, y);
+            offset = end;
+            y += 25;
+        }
+    }
+
+    private static int detail(Graphics2D graphics, String name, String value, int y) {
+        graphics.setColor(new Color(119, 145, 179));
+        graphics.drawString(name, 935, y);
+        graphics.setColor(new Color(219, 232, 248));
+        graphics.drawString(value, 1090, y);
+        return y + 31;
+    }
+
+    private static void paintLegend(Graphics2D graphics) {
+        graphics.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 15));
+        graphics.setColor(new Color(143, 166, 197));
+        graphics.drawString("Cyan nodes occur in the input; small grey nodes are unused.", 48, 940);
+        graphics.drawString("The coloured polyline follows the first input bytes. Labels are ASCII characters or hex bytes.",
+                48, 966);
+    }
+
+    private static int[] frequencies(byte[] data) {
+        int[] frequencies = new int[256];
+        for (byte value : data) {
+            frequencies[Byte.toUnsignedInt(value)]++;
+        }
+        return frequencies;
+    }
+
+    private static List<Integer> mostFrequent(int[] frequencies, int limit) {
+        List<Integer> symbols = new ArrayList<>();
+        for (int symbol = 0; symbol < frequencies.length; symbol++) {
+            if (frequencies[symbol] > 0) {
+                symbols.add(symbol);
+            }
+        }
+        symbols.sort(Comparator.<Integer>comparingInt(symbol -> frequencies[symbol]).reversed()
+                .thenComparingInt(Integer::intValue));
+        return symbols.subList(0, Math.min(limit, symbols.size()));
+    }
+
+    private static String symbolLabel(int symbol) {
+        if (symbol == ' ') {
+            return "SP";
+        }
+        if (symbol >= 33 && symbol <= 126) {
+            return Character.toString((char) symbol);
+        }
+        return String.format("%02X", symbol);
+    }
+
+    private static String preview(byte[] data) {
+        if (data.length == 0) {
+            return "<empty>";
+        }
+        try {
+            String text = StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(data))
+                    .toString();
+            StringBuilder clean = new StringBuilder();
+            for (int index = 0; index < text.length() && clean.length() < 144; index++) {
+                char character = text.charAt(index);
+                clean.append(Character.isISOControl(character) ? ' ' : character);
+            }
+            return clean.toString().trim();
+        } catch (CharacterCodingException exception) {
+            StringBuilder hex = new StringBuilder();
+            for (int index = 0; index < Math.min(data.length, 48); index++) {
+                if (index > 0) {
+                    hex.append(' ');
+                }
+                hex.append(String.format("%02X", Byte.toUnsignedInt(data[index])));
+            }
+            return hex.toString();
+        }
+    }
+
+    private static String abbreviate(String value, int maximum) {
+        if (value.length() <= maximum) {
+            return value;
+        }
+        return value.substring(0, maximum - 1) + "…";
+    }
+}
+
+
+/* ===== cli/src/test/java/io/sferapi/cli/SevenZipRunnerTest.java ===== */
+package io.sferapi.cli;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+
+import java.nio.charset.StandardCharsets;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class SevenZipRunnerTest {
+    @Test
+    @EnabledIfEnvironmentVariable(named = "SFERAPI_7ZIP", matches = ".+")
+    void externalSevenZipRoundTripsBothBenchmarkMethods() throws Exception {
+        SevenZipRunner runner = SevenZipRunner.detect().orElseThrow();
+        byte[] input = "7-Zip baseline\ncorpus\n".repeat(100).getBytes(StandardCharsets.UTF_8);
+        for (String method : new String[]{"LZMA2", "PPMd"}) {
+            byte[] archive = runner.compress(input, method);
+            assertTrue(archive.length > 0);
+            assertArrayEquals(input, runner.decompress(archive));
+        }
+    }
+}
+
+
+/* ===== cli/src/test/java/io/sferapi/cli/SpherePngRendererTest.java ===== */
+package io.sferapi.cli;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import javax.imageio.ImageIO;
+import java.awt.image.BufferedImage;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class SpherePngRendererTest {
+    @TempDir
+    Path temporaryDirectory;
+
+    @Test
+    void writesReadablePngWithSphereAndRoute() throws Exception {
+        Path output = temporaryDirectory.resolve("sphere.png");
+        byte[] input = "ABABAB — сфера и маршрут\n".repeat(8).getBytes(StandardCharsets.UTF_8);
+
+        SpherePngRenderer.write(output, input, 0, 64, "test.txt", null);
+
+        assertTrue(Files.size(output) > 10_000);
+        BufferedImage image = ImageIO.read(output.toFile());
+        assertNotNull(image);
+        assertEquals(1600, image.getWidth());
+        assertEquals(1000, image.getHeight());
+    }
+}
+
+
+/* ===== core/src/main/java/io/sferapi/core/ArchiveInfo.java ===== */
+package io.sferapi.core;
+
+/** Validated metadata stored in a SPAR archive header. */
+public record ArchiveInfo(
+        Codec codec,
+        int mapId,
+        long originalSize,
+        long storedSize,
+        long crc32c
+) {
+}
+
+
+/* ===== core/src/main/java/io/sferapi/core/Codec.java ===== */
+package io.sferapi.core;
+
+import java.util.Locale;
+
+/** Compression methods supported by SPAR format version 1. */
+public enum Codec {
+    RAW(0, "raw"),
+    DEFLATE(1, "deflate"),
+    SPHERE(2, "sphere");
+
+    private final int id;
+    private final String cliName;
+
+    Codec(int id, String cliName) {
+        this.id = id;
+        this.cliName = cliName;
+    }
+
+    public int id() {
+        return id;
+    }
+
+    public String cliName() {
+        return cliName;
+    }
+
+    public static Codec fromId(int id) {
+        for (Codec codec : values()) {
+            if (codec.id == id) {
+                return codec;
+            }
+        }
+        throw new IllegalArgumentException("Unknown SPAR codec id: " + id);
+    }
+
+    public static Codec parse(String value) {
+        String normalized = value.toLowerCase(Locale.ROOT);
+        for (Codec codec : values()) {
+            if (codec.cliName.equals(normalized)) {
+                return codec;
+            }
+        }
+        throw new IllegalArgumentException("Unknown codec: " + value);
+    }
+}
+
+
+/* ===== core/src/main/java/io/sferapi/core/DeflateCodec.java ===== */
+package io.sferapi.core;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.util.zip.DataFormatException;
+import java.util.zip.Deflater;
+import java.util.zip.Inflater;
+
+/** Small checked wrapper around java.util.zip. */
+public final class DeflateCodec {
+    private DeflateCodec() {
+    }
+
+    public static byte[] compress(byte[] input) {
+        Deflater deflater = new Deflater(Deflater.BEST_COMPRESSION);
+        try {
+            deflater.setInput(input);
+            deflater.finish();
+            ByteArrayOutputStream output = new ByteArrayOutputStream(Math.max(32, input.length / 2));
+            byte[] buffer = new byte[8192];
+            while (!deflater.finished()) {
+                int count = deflater.deflate(buffer);
+                if (count == 0 && !deflater.finished()) {
+                    throw new IllegalStateException("Deflater made no progress");
+                }
+                output.write(buffer, 0, count);
+            }
+            return output.toByteArray();
+        } finally {
+            deflater.end();
+        }
+    }
+
+    public static byte[] decompress(byte[] input, int maximumOutputSize) throws IOException {
+        if (maximumOutputSize < 0) {
+            throw new IllegalArgumentException("Negative output limit");
+        }
+
+        Inflater inflater = new Inflater();
+        try {
+            inflater.setInput(input);
+            ByteArrayOutputStream output = new ByteArrayOutputStream(Math.min(maximumOutputSize, 8192));
+            byte[] buffer = new byte[8192];
+            while (!inflater.finished()) {
+                int count;
+                try {
+                    count = inflater.inflate(buffer);
+                } catch (DataFormatException exception) {
+                    throw new IOException("Malformed Deflate payload", exception);
+                }
+
+                if (count > 0) {
+                    if (output.size() > maximumOutputSize - count) {
+                        throw new IOException("Inflated payload exceeds the declared size limit");
+                    }
+                    output.write(buffer, 0, count);
+                }
+                if (inflater.finished()) {
+                    break;
+                }
+                if (count == 0 && (inflater.needsInput() || inflater.needsDictionary())) {
+                    throw new IOException("Truncated or unsupported Deflate payload");
+                }
+                if (count == 0) {
+                    throw new IOException("Inflater made no progress");
+                }
+            }
+            return output.toByteArray();
+        } finally {
+            inflater.end();
+        }
+    }
+}
+
+
+/* ===== core/src/main/java/io/sferapi/core/PiHex.java ===== */
+package io.sferapi.core;
+
+/**
+ * Generates short hexadecimal slices of the fractional part of pi with the BBP formula.
+ * This is a deterministic map generator, not a source of free compression.
+ */
+public final class PiHex {
+    private PiHex() {
+    }
+
+    public static String hexDigits(int offset, int count) {
+        if (offset < 0 || count < 0) {
+            throw new IllegalArgumentException("Offset and count must be non-negative");
+        }
+
+        double fraction = 4.0 * series(1, offset)
+                - 2.0 * series(4, offset)
+                - series(5, offset)
+                - series(6, offset);
+        fraction -= Math.floor(fraction);
+        if (fraction < 0.0) {
+            fraction += 1.0;
+        }
+
+        StringBuilder result = new StringBuilder(count);
+        for (int index = 0; index < count; index++) {
+            fraction *= 16.0;
+            int digit = (int) Math.floor(fraction);
+            result.append(Character.forDigit(digit, 16));
+            fraction -= digit;
+        }
+        return result.toString().toUpperCase();
+    }
+
+    public static long seed32(int offset) {
+        return Long.parseLong(hexDigits(offset, 8), 16);
+    }
+
+    private static double series(int j, int n) {
+        double sum = 0.0;
+        for (int k = 0; k <= n; k++) {
+            int denominator = 8 * k + j;
+            sum += (double) modularPower(16, n - k, denominator) / denominator;
+            sum -= Math.floor(sum);
+        }
+
+        for (int k = n + 1; k <= n + 32; k++) {
+            double term = Math.pow(16.0, n - k) / (8.0 * k + j);
+            if (term < 1.0e-12) {
+                break;
+            }
+            sum += term;
+            sum -= Math.floor(sum);
+        }
+        return sum - Math.floor(sum);
+    }
+
+    private static long modularPower(long base, int exponent, int modulus) {
+        long result = 1L % modulus;
+        long factor = base % modulus;
+        int remaining = exponent;
+        while (remaining > 0) {
+            if ((remaining & 1) != 0) {
+                result = (result * factor) % modulus;
+            }
+            factor = (factor * factor) % modulus;
+            remaining >>>= 1;
+        }
+        return result;
+    }
+}
+
+
+/* ===== core/src/main/java/io/sferapi/core/SparCodec.java ===== */
+package io.sferapi.core;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.util.Arrays;
+import java.util.zip.CRC32C;
+
+/** SPAR version 1 container and codec selection. */
+public final class SparCodec {
+    public static final int HEADER_SIZE = 28;
+    public static final int SPHERE_MAP_COUNT = SphereRouteTransform.MAP_COUNT;
+    private static final int MAGIC = 0x53504152; // SPAR
+    private static final int VERSION = 1;
+
+    public enum Mode {
+        AUTO,
+        RAW,
+        DEFLATE,
+        SPHERE;
+
+        public static Mode parse(String value) {
+            return valueOf(value.trim().toUpperCase());
+        }
+    }
+
+    private record Candidate(Codec codec, int mapId, byte[] payload) {
+    }
+
+    private SparCodec() {
+    }
+
+    public static byte[] compress(byte[] input) {
+        return compress(input, Mode.AUTO);
+    }
+
+    public static byte[] compress(byte[] input, Mode mode) {
+        if (mode == Mode.RAW) {
+            return archive(input, new Candidate(Codec.RAW, 0, input));
+        }
+        if (mode == Mode.DEFLATE) {
+            return archive(input, new Candidate(Codec.DEFLATE, 0, DeflateCodec.compress(input)));
+        }
+
+        Candidate best = mode == Mode.AUTO ? new Candidate(Codec.RAW, 0, input) : null;
+        if (mode == Mode.AUTO) {
+            best = smaller(best, new Candidate(Codec.DEFLATE, 0, DeflateCodec.compress(input)));
+        }
+        if (mode == Mode.AUTO || mode == Mode.SPHERE) {
+            for (int mapId = 0; mapId < SPHERE_MAP_COUNT; mapId++) {
+                byte[] route = SphereRouteTransform.encode(input, mapId);
+                Candidate sphere = new Candidate(Codec.SPHERE, mapId, DeflateCodec.compress(route));
+                best = smaller(best, sphere);
+            }
+        }
+        if (best == null) {
+            throw new IllegalArgumentException("Unsupported compression mode: " + mode);
+        }
+        return archive(input, best);
+    }
+
+    public static byte[] decompress(byte[] archive) throws IOException {
+        ArchiveInfo info = inspect(archive);
+        int originalSize = Math.toIntExact(info.originalSize());
+        byte[] payload = Arrays.copyOfRange(archive, HEADER_SIZE, archive.length);
+        byte[] restored;
+
+        switch (info.codec()) {
+            case RAW -> {
+                if (payload.length != originalSize) {
+                    throw new IOException("Raw payload size does not match the header");
+                }
+                restored = payload;
+            }
+            case DEFLATE -> {
+                restored = DeflateCodec.decompress(payload, originalSize);
+                if (restored.length != originalSize) {
+                    throw new IOException("Inflated size does not match the header");
+                }
+            }
+            case SPHERE -> {
+                int maximumRouteSize = originalSize > (Integer.MAX_VALUE - 16) / 2
+                        ? Integer.MAX_VALUE
+                        : originalSize * 2 + 16;
+                byte[] route = DeflateCodec.decompress(payload, maximumRouteSize);
+                restored = SphereRouteTransform.decode(route, info.mapId(), originalSize);
+            }
+            default -> throw new IOException("Unsupported codec");
+        }
+
+        CRC32C crc = new CRC32C();
+        crc.update(restored);
+        if (crc.getValue() != info.crc32c()) {
+            throw new IOException("CRC32C mismatch: restored data differs from the original");
+        }
+        return restored;
+    }
+
+    public static ArchiveInfo inspect(byte[] archive) throws IOException {
+        if (archive.length < HEADER_SIZE) {
+            throw new IOException("SPAR header is truncated");
+        }
+
+        DataInputStream input = new DataInputStream(new ByteArrayInputStream(archive));
+        if (input.readInt() != MAGIC) {
+            throw new IOException("Not a SPAR archive");
+        }
+        int version = input.readUnsignedByte();
+        if (version != VERSION) {
+            throw new IOException("Unsupported SPAR version: " + version);
+        }
+
+        Codec codec;
+        try {
+            codec = Codec.fromId(input.readUnsignedByte());
+        } catch (IllegalArgumentException exception) {
+            throw new IOException(exception.getMessage(), exception);
+        }
+        int flags = input.readUnsignedByte();
+        if (flags != 0) {
+            throw new IOException("Unsupported SPAR flags: " + flags);
+        }
+        int mapId = input.readUnsignedByte();
+        long originalSize = input.readLong();
+        long storedSize = input.readLong();
+        long crc32c = Integer.toUnsignedLong(input.readInt());
+
+        if (originalSize < 0 || originalSize > Integer.MAX_VALUE) {
+            throw new IOException("Unsupported original size: " + originalSize);
+        }
+        if (storedSize < 0 || storedSize != archive.length - HEADER_SIZE) {
+            throw new IOException("Stored payload size does not match the archive length");
+        }
+        return new ArchiveInfo(codec, mapId, originalSize, storedSize, crc32c);
+    }
+
+    private static Candidate smaller(Candidate current, Candidate alternative) {
+        return current == null || alternative.payload().length < current.payload().length
+                ? alternative
+                : current;
+    }
+
+    private static byte[] archive(byte[] original, Candidate candidate) {
+        CRC32C crc = new CRC32C();
+        crc.update(original);
+        try {
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream(HEADER_SIZE + candidate.payload().length);
+            DataOutputStream output = new DataOutputStream(bytes);
+            output.writeInt(MAGIC);
+            output.writeByte(VERSION);
+            output.writeByte(candidate.codec().id());
+            output.writeByte(0);
+            output.writeByte(candidate.mapId());
+            output.writeLong(original.length);
+            output.writeLong(candidate.payload().length);
+            output.writeInt((int) crc.getValue());
+            output.write(candidate.payload());
+            output.flush();
+            return bytes.toByteArray();
+        } catch (IOException exception) {
+            throw new IllegalStateException("In-memory SPAR write failed", exception);
+        }
+    }
+}
+
+
+/* ===== core/src/main/java/io/sferapi/core/SphereRouteTransform.java ===== */
+package io.sferapi.core;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.SplittableRandom;
+
+/**
+ * Reversible adaptive route transform over 256 byte-valued vertices on a sphere.
+ *
+ * <p>The initial vertex placement is seeded by pi. Each current vertex owns an
+ * independently move-to-front-adjusted list of destinations. A byte is therefore
+ * represented by the rank of the next vertex, not by a floating-point coordinate.</p>
+ */
+public final class SphereRouteTransform {
+    static final int SYMBOL_COUNT = 256;
+    static final int MAP_COUNT = 4;
+    private static final double GOLDEN_ANGLE = Math.PI * (3.0 - Math.sqrt(5.0));
+
+    /** Immutable byte-to-point mapping used by both the codec and visualizations. */
+    public record Vertex(int symbol, double x, double y, double z) {
+    }
+
+    private record Rank(int value, int nextOffset) {
+    }
+
+    private SphereRouteTransform() {
+    }
+
+    public static byte[] encode(byte[] input, int mapId) {
+        int[][] orders = initialOrders(mapId);
+        ByteArrayOutputStream output = new ByteArrayOutputStream(input.length);
+        int current = -1;
+
+        for (byte value : input) {
+            int target = Byte.toUnsignedInt(value);
+            int rank = current < 0 ? target : rankAndPromote(orders[current], target);
+            writeUnsignedVarInt(output, rank);
+            current = target;
+        }
+        return output.toByteArray();
+    }
+
+    public static byte[] decode(byte[] route, int mapId, int originalSize) throws IOException {
+        int[][] orders = initialOrders(mapId);
+        byte[] output = new byte[originalSize];
+        int cursor = 0;
+        int current = -1;
+
+        for (int index = 0; index < originalSize; index++) {
+            Rank rank = readUnsignedVarInt(route, cursor);
+            cursor = rank.nextOffset();
+            if (rank.value() >= SYMBOL_COUNT) {
+                throw new IOException("Sphere route rank is outside the alphabet");
+            }
+
+            int target;
+            if (current < 0) {
+                target = rank.value();
+            } else {
+                target = orders[current][rank.value()];
+                promote(orders[current], rank.value());
+            }
+            output[index] = (byte) target;
+            current = target;
+        }
+
+        if (cursor != route.length) {
+            throw new IOException("Trailing bytes in sphere route payload");
+        }
+        return output;
+    }
+
+    /** Returns the immutable initial geometry for a map, in byte-symbol order. */
+    public static List<Vertex> vertices(int mapId) {
+        double[][] coordinates = coordinates(mapId);
+        List<Vertex> vertices = new ArrayList<>(SYMBOL_COUNT);
+        for (int symbol = 0; symbol < SYMBOL_COUNT; symbol++) {
+            double[] point = coordinates[symbol];
+            vertices.add(new Vertex(symbol, point[0], point[1], point[2]));
+        }
+        return List.copyOf(vertices);
+    }
+
+    static int[][] initialOrders(int mapId) {
+        double[][] coordinates = coordinates(mapId);
+        int[][] orders = new int[SYMBOL_COUNT][SYMBOL_COUNT];
+
+        for (int current = 0; current < SYMBOL_COUNT; current++) {
+            final int origin = current;
+            Integer[] sorted = new Integer[SYMBOL_COUNT];
+            for (int target = 0; target < SYMBOL_COUNT; target++) {
+                sorted[target] = target;
+            }
+            Arrays.sort(sorted, (left, right) -> {
+                int comparison = Double.compare(
+                        distanceSquared(origin, left, coordinates),
+                        distanceSquared(origin, right, coordinates));
+                return comparison != 0 ? comparison : Integer.compare(left, right);
+            });
+            for (int index = 0; index < SYMBOL_COUNT; index++) {
+                orders[current][index] = sorted[index];
+            }
+        }
+        return orders;
+    }
+
+    private static double[][] coordinates(int mapId) {
+        if (mapId < 0 || mapId > 255) {
+            throw new IllegalArgumentException("Map id must fit in one unsigned byte");
+        }
+
+        long seed = PiHex.seed32(mapId * 8) ^ 0x9E3779B97F4A7C15L;
+        SplittableRandom random = new SplittableRandom(seed);
+        int[] symbols = new int[SYMBOL_COUNT];
+        for (int symbol = 0; symbol < SYMBOL_COUNT; symbol++) {
+            symbols[symbol] = symbol;
+        }
+        for (int index = SYMBOL_COUNT - 1; index > 0; index--) {
+            int other = random.nextInt(index + 1);
+            int temporary = symbols[index];
+            symbols[index] = symbols[other];
+            symbols[other] = temporary;
+        }
+
+        double[][] coordinates = new double[SYMBOL_COUNT][3];
+        for (int index = 0; index < SYMBOL_COUNT; index++) {
+            int symbol = symbols[index];
+            double height = 1.0 - 2.0 * (index + 0.5) / SYMBOL_COUNT;
+            double radius = Math.sqrt(1.0 - height * height);
+            double angle = GOLDEN_ANGLE * index;
+            coordinates[symbol][0] = radius * Math.cos(angle);
+            coordinates[symbol][1] = radius * Math.sin(angle);
+            coordinates[symbol][2] = height;
+        }
+        return coordinates;
+    }
+
+    private static double distanceSquared(int from, int to, double[][] coordinates) {
+        double dx = coordinates[from][0] - coordinates[to][0];
+        double dy = coordinates[from][1] - coordinates[to][1];
+        double dz = coordinates[from][2] - coordinates[to][2];
+        return dx * dx + dy * dy + dz * dz;
+    }
+
+    private static int rankAndPromote(int[] order, int target) {
+        int rank = 0;
+        while (order[rank] != target) {
+            rank++;
+        }
+        promote(order, rank);
+        return rank;
+    }
+
+    private static void promote(int[] order, int rank) {
+        if (rank == 0) {
+            return;
+        }
+        int target = order[rank];
+        System.arraycopy(order, 0, order, 1, rank);
+        order[0] = target;
+    }
+
+    private static void writeUnsignedVarInt(ByteArrayOutputStream output, int value) {
+        int remaining = value;
+        while ((remaining & ~0x7F) != 0) {
+            output.write((remaining & 0x7F) | 0x80);
+            remaining >>>= 7;
+        }
+        output.write(remaining);
+    }
+
+    private static Rank readUnsignedVarInt(byte[] input, int offset) throws IOException {
+        int value = 0;
+        int shift = 0;
+        int cursor = offset;
+        while (cursor < input.length && shift <= 14) {
+            int next = Byte.toUnsignedInt(input[cursor++]);
+            value |= (next & 0x7F) << shift;
+            if ((next & 0x80) == 0) {
+                return new Rank(value, cursor);
+            }
+            shift += 7;
+        }
+        throw new IOException("Truncated or oversized sphere rank at byte " + offset);
+    }
+}
+
+
+/* ===== core/src/test/java/io/sferapi/core/PiHexTest.java ===== */
+package io.sferapi.core;
+
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+class PiHexTest {
+    @Test
+    void matchesKnownPiHexPrefix() {
+        assertEquals("243F6A8885", PiHex.hexDigits(0, 10));
+    }
+
+    @Test
+    void supportsRandomAccessSlices() {
+        assertEquals("85A3", PiHex.hexDigits(8, 4));
+    }
+}
+
+
+/* ===== core/src/test/java/io/sferapi/core/SparCodecTest.java ===== */
+package io.sferapi.core;
+
+import org.junit.jupiter.api.Test;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.Random;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class SparCodecTest {
+    private static final byte[] TEXT = ("SferaPi is a research codec. "
+            + "The sphere predicts routes, the residual preserves exact data. "
+            + "Сфера и число π образуют общий адаптивный словарь. ").repeat(40)
+            .getBytes(StandardCharsets.UTF_8);
+
+    @Test
+    void roundTripsEveryMode() throws Exception {
+        for (SparCodec.Mode mode : SparCodec.Mode.values()) {
+            byte[] archive = SparCodec.compress(TEXT, mode);
+            assertArrayEquals(TEXT, SparCodec.decompress(archive), mode.name());
+        }
+    }
+
+    @Test
+    void roundTripsEmptyAndRandomInputs() throws Exception {
+        byte[] random = new byte[8192];
+        new Random(123456789).nextBytes(random);
+        for (byte[] input : Arrays.asList(new byte[0], random)) {
+            for (SparCodec.Mode mode : SparCodec.Mode.values()) {
+                byte[] archive = SparCodec.compress(input, mode);
+                assertArrayEquals(input, SparCodec.decompress(archive), mode.name());
+            }
+        }
+    }
+
+    @Test
+    void writesValidatedHeaderAndChecksum() throws Exception {
+        byte[] archive = SparCodec.compress(TEXT);
+        ArchiveInfo info = SparCodec.inspect(archive);
+        assertEquals(TEXT.length, info.originalSize());
+        assertEquals(archive.length - SparCodec.HEADER_SIZE, info.storedSize());
+        assertEquals((byte) 'S', archive[0]);
+        assertEquals((byte) 'P', archive[1]);
+        assertEquals((byte) 'A', archive[2]);
+        assertEquals((byte) 'R', archive[3]);
+    }
+
+    @Test
+    void autoModeIsNeverLargerThanRawContainer() {
+        byte[] archive = SparCodec.compress(TEXT);
+        assertTrue(archive.length <= TEXT.length + SparCodec.HEADER_SIZE);
+    }
+
+    @Test
+    void rejectsCorruption() {
+        byte[] archive = SparCodec.compress(TEXT);
+        archive[archive.length - 1] ^= 1;
+        assertThrows(IOException.class, () -> SparCodec.decompress(archive));
+    }
+
+    @Test
+    void rejectsTruncatedArchive() {
+        byte[] archive = SparCodec.compress(TEXT);
+        byte[] truncated = Arrays.copyOf(archive, archive.length - 1);
+        assertThrows(IOException.class, () -> SparCodec.decompress(truncated));
+    }
+}
+
+
+/* ===== core/src/test/java/io/sferapi/core/SphereGeometryTest.java ===== */
+package io.sferapi.core;
+
+import org.junit.jupiter.api.Test;
+
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class SphereGeometryTest {
+    @Test
+    void exposesDeterministicUnitSphereVertices() {
+        for (int mapId = 0; mapId < SphereRouteTransform.MAP_COUNT; mapId++) {
+            List<SphereRouteTransform.Vertex> vertices = SphereRouteTransform.vertices(mapId);
+            assertEquals(256, vertices.size());
+            assertEquals(vertices, SphereRouteTransform.vertices(mapId));
+            Set<Integer> symbols = new HashSet<>();
+            for (SphereRouteTransform.Vertex vertex : vertices) {
+                symbols.add(vertex.symbol());
+                double norm = Math.sqrt(vertex.x() * vertex.x() + vertex.y() * vertex.y() + vertex.z() * vertex.z());
+                assertEquals(1.0, norm, 1.0e-12);
+            }
+            assertEquals(256, symbols.size());
+        }
+    }
+
+    @Test
+    void piMapsUseDifferentGeometry() {
+        assertTrue(!SphereRouteTransform.vertices(0).equals(SphereRouteTransform.vertices(1)));
+    }
+}
+
+
+/* ===== core/src/test/java/io/sferapi/core/SphereRouteTransformTest.java ===== */
+package io.sferapi.core;
+
+import org.junit.jupiter.api.Test;
+
+import java.util.Random;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+
+class SphereRouteTransformTest {
+    @Test
+    void roundTripsEveryByteValueOnEveryMap() throws Exception {
+        byte[] input = new byte[2048];
+        for (int index = 0; index < input.length; index++) {
+            input[index] = (byte) (index % 256);
+        }
+
+        for (int mapId = 0; mapId < SphereRouteTransform.MAP_COUNT; mapId++) {
+            byte[] route = SphereRouteTransform.encode(input, mapId);
+            assertArrayEquals(input, SphereRouteTransform.decode(route, mapId, input.length));
+        }
+    }
+
+    @Test
+    void roundTripsRandomData() throws Exception {
+        byte[] input = new byte[4096];
+        new Random(42).nextBytes(input);
+        byte[] route = SphereRouteTransform.encode(input, 0);
+        assertArrayEquals(input, SphereRouteTransform.decode(route, 0, input.length));
+    }
+}
+
+
+/* ===== build.gradle ===== */
+allprojects {
+    group = 'io.sferapi'
+    version = '0.3.0'
+
+    repositories {
+        mavenCentral()
+    }
+}
+
+subprojects {
+    apply plugin: 'java'
+
+    java {
+        toolchain {
+            languageVersion = JavaLanguageVersion.of(21)
+        }
+    }
+
+    tasks.withType(JavaCompile).configureEach {
+        options.encoding = 'UTF-8'
+        options.release = 21
+    }
+
+    tasks.withType(Test).configureEach {
+        useJUnitPlatform()
+        systemProperty 'java.awt.headless', 'true'
+        testLogging {
+            events 'passed', 'skipped', 'failed'
+        }
+    }
+
+    dependencies {
+        testImplementation platform('org.junit:junit-bom:5.11.0')
+        testImplementation 'org.junit.jupiter:junit-jupiter'
+        testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+    }
+}
+
+
+/* ===== cli/build.gradle ===== */
+apply plugin: 'application'
+
+dependencies {
+    implementation project(':core')
+}
+
+application {
+    mainClass = 'io.sferapi.cli.SferaCli'
+    applicationName = 'sferapi'
+}
+
+jar {
+    manifest {
+        attributes 'Main-Class': application.mainClass.get()
+    }
+
+    // The CLI has no third-party runtime dependencies; include the core jar
+    // so the resulting artifact can be started directly with java -jar.
+    dependsOn configurations.runtimeClasspath
+    from {
+        configurations.runtimeClasspath.collect { entry ->
+            entry.isDirectory() ? entry : zipTree(entry)
+        }
+    }
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+}
+
+
+/* ===== core/build.gradle ===== */
+// Core contains the SPAR container, reversible transforms and compression codecs.
+
+
+/* ===== settings.gradle ===== */
+rootProject.name = 'sferapi'
+
+include 'core'
+include 'cli'
+# SferaPi
+
+**SPAR — Spherical Pi Adaptive Representation** — исследовательский формат и кодек для проверки идеи адаптивных маршрутов на сфере. Расширение файла: `.spar`.
+
+Проект не предполагает, что π или геометрия обходят энтропию. Каждый результат измеряется по полному размеру архива и проверяется точным восстановлением. В автоматическом режиме участвуют raw, Deflate и сферический маршрут; выбирается наименьший вариант.
+
+## Требования и сборка
+
+- JDK 21;
+- Gradle Wrapper включён в проект, отдельная установка Gradle не нужна.
+
+```bash
+./gradlew build
+./gradlew :cli:jar
+```
+
+Исполняемый jar: `cli/build/libs/cli-0.3.0.jar`.
+
+## Использование
+
+```bash
+java -jar cli/build/libs/cli-0.3.0.jar compress input.txt output.spar
+java -jar cli/build/libs/cli-0.3.0.jar compress input.txt output.spar sphere
+java -jar cli/build/libs/cli-0.3.0.jar decompress output.spar restored.txt
+java -jar cli/build/libs/cli-0.3.0.jar compress input.txt output.spar sphere --image sphere.png --steps 160
+java -jar cli/build/libs/cli-0.3.0.jar visualize output.spar sphere-from-archive.png
+java -jar cli/build/libs/cli-0.3.0.jar visualize input.txt sphere-map-2.png 2 240
+java -jar cli/build/libs/cli-0.3.0.jar bench input.txt random.bin mixed.bin
+java -jar cli/build/libs/cli-0.3.0.jar report benchmark-data reports/corpus-report.md
+```
+
+Режимы `auto`, `raw`, `deflate`, `sphere`. Команда `bench` сравнивает Raw, Deflate, GZIP, SPAR-deflate, SPAR-sphere и SPAR-auto: размер, относительный коэффициент, время кодирования и декодирования, точность round-trip. Если установлен 7-Zip, добавляются 7z-LZMA2 и 7z-PPMd. Путь к исполняемому файлу можно задать через `SFERAPI_7ZIP`. Команда `report` формирует Markdown по всему каталогу тестового корпуса. Это однопроходные прикладные замеры, а не JMH-бенчмарк.
+
+## Тестовый корпус
+
+Каталог `benchmark-data` содержит 17 файлов: естественный и синтетический текст, исходный код, JSONL, CSV, SQLite, смешанные и случайные данные, BMP/PNG/JPEG, raw YUV, H.264 и FFV1. Размеры и SHA-256 перечислены в `benchmark-data/manifest.csv`, состав и команды описаны в `benchmark-data/README.md`.
+
+7-Zip не входит в дистрибутив и не нужен для работы самого SPAR. Он используется только как внешний baseline при наличии установленного `7z`, `7zz` или `7za`.
+
+## Визуализация
+
+`visualize` принимает исходный файл или `.spar`. Архив перед построением картинки распаковывается и проверяется по CRC32C. Если выбран сферический кодек и `mapId` не указан, используется карта из заголовка. Для остальных режимов по умолчанию показывается карта `0`.
+
+Опция `--steps` управляет числом рёбер маршрута, отображаемых на сфере. Частоты вычисляются по всему файлу, а не только по показанному участку. Подписи ASCII-печатаемых байтов показываются символами, остальные — шестнадцатеричными кодами; это соответствует байтовой модели кодека, включая UTF-8.
+
+Изображение создаётся средствами Java2D без внешних зависимостей и работает в headless-режиме.
+
+## Структура
+
+- `core` — контейнер, BBP-генератор коротких участков π, сферическое преобразование, Deflate и проверка CRC32C;
+- `cli` — сжатие, восстановление, PNG-визуализация и сравнение файлов.
+
+## Сферическое преобразование
+
+Алфавит состоит из 256 значений байта. Вершины размещаются на единичной сфере по схеме Фибоначчи. Их назначение символам перемешивается генератором, инициализированным 32 битами из шестнадцатеричной записи π. Есть четыре начальные карты.
+
+Для каждой текущей вершины остальные вершины первоначально сортируются по квадрату хорды. При кодировании следующего байта сохраняется ранг его вершины в этом списке. Затем выбранная вершина перемещается в начало списка. Декодер выполняет те же изменения, поэтому карту передавать не нужно.
+
+Ранги записываются unsigned LEB128 и дополнительно проходят через Deflate. Вещественные координаты в архив не попадают.
+
+## Формат SPAR v1
+
+Все многобайтовые поля — big-endian.
+
+| Смещение | Размер | Поле |
+|---:|---:|---|
+| 0 | 4 | Magic `SPAR` |
+| 4 | 1 | Версия, `1` |
+| 5 | 1 | Codec: `0=raw`, `1=deflate`, `2=sphere` |
+| 6 | 1 | Flags, пока `0` |
+| 7 | 1 | ID сферической карты |
+| 8 | 8 | Исходный размер |
+| 16 | 8 | Размер payload |
+| 24 | 4 | CRC32C исходных данных |
+| 28 | … | Payload |
+
+## Ограничения MVP
+
+- Файл целиком загружается в память; потокового API пока нет.
+- Сферический ранг ищется линейно среди 256 вершин.
+- Deflate используется как готовый энтропийный этап, поэтому измеряется польза маршрутного предсказания, а не нового энтропийного кодера.
+- Начальные карты не обучаются на корпусе; адаптация происходит только по уже обработанным переходам.
+- Поддерживается только сжатие без потерь.
+
+Следующий эксперимент имеет смысл проводить после замеров: оптимизировать общую карту на корпусе, добавить отдельные модели для UTF-8 и двоичных структур, затем улучшить поиск рангов и перейти к потоковому формату.

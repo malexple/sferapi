@@ -60,6 +60,8 @@ class SphereRouteTransformTest {
         assertEquals(input.length, metrics.ranksAtMost(0));
         assertEquals(0.0, metrics.sourceEntropyBitsPerByte());
         assertEquals(0.0, metrics.rankEntropyBitsPerByte());
+        assertEquals(0.0, metrics.sourceConditionalEntropyBitsPerByte());
+        assertEquals(0.0, metrics.rankConditionalEntropyBitsPerByte());
         assertEquals(input.length, metrics.routeBytes());
     }
 

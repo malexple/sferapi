@@ -6,7 +6,8 @@ import java.util.Locale;
 public enum Codec {
     RAW(0, "raw"),
     DEFLATE(1, "deflate"),
-    SPHERE(2, "sphere");
+    SPHERE(2, "sphere"),
+    SPHERE_CONTEXT(3, "sphere-context");
 
     private final int id;
     private final String cliName;

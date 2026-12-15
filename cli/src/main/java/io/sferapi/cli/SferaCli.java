@@ -123,7 +123,7 @@ public final class SferaCli {
                 ratio(archive.length, original.length));
 
         if (image != null) {
-            int mapId = info.codec() == Codec.SPHERE ? info.mapId() : 0;
+            int mapId = isSphere(info.codec()) ? info.mapId() : 0;
             SpherePngRenderer.write(image, original, mapId, steps, args[1], info);
             System.out.printf(Locale.ROOT, "Sphere image: %s; map=%d; steps=%d%n", image, mapId, steps);
         }
@@ -136,7 +136,7 @@ public final class SferaCli {
         ArchiveInfo archiveInfo = isSpar(input) ? SparCodec.inspect(input) : null;
         byte[] original = archiveInfo == null ? input : SparCodec.decompress(input);
 
-        int defaultMap = archiveInfo != null && archiveInfo.codec() == Codec.SPHERE ? archiveInfo.mapId() : 0;
+        int defaultMap = archiveInfo != null && isSphere(archiveInfo.codec()) ? archiveInfo.mapId() : 0;
         int mapId = args.length >= 4 ? parseMapId(args[3]) : defaultMap;
         int steps = args.length >= 5 ? parseNonNegativeInt(args[4], "steps") : DEFAULT_VISUALIZATION_STEPS;
         Path output = Path.of(args[2]);
@@ -147,6 +147,10 @@ public final class SferaCli {
 
     private static boolean isSpar(byte[] input) {
         return input.length >= 4 && input[0] == 'S' && input[1] == 'P' && input[2] == 'A' && input[3] == 'R';
+    }
+
+    private static boolean isSphere(Codec codec) {
+        return codec == Codec.SPHERE || codec == Codec.SPHERE_CONTEXT;
     }
 
     private static int parseMapId(String value) {
@@ -186,6 +190,8 @@ public final class SferaCli {
                 value -> SparCodec.compress(value, SparCodec.Mode.DEFLATE), SparCodec::decompress));
         measurements.add(measure("SPAR-sphere", original,
                 value -> SparCodec.compress(value, SparCodec.Mode.SPHERE), SparCodec::decompress));
+        measurements.add(measure("SPAR-context", original,
+                value -> SparCodec.compress(value, SparCodec.Mode.SPHERE_CONTEXT), SparCodec::decompress));
         measurements.add(measure("SPAR-auto", original, SparCodec::compress, SparCodec::decompress));
         if (sevenZip != null) {
             measurements.add(measure("7z-LZMA2", original,
@@ -239,6 +245,23 @@ public final class SferaCli {
                     .append(winner.roundtrip() ? "OK" : "FAILED").append("|\n");
         }
 
+        markdown.append("\n## Эффект контекстного кодирования\n\n");
+        markdown.append("Все размеры в этой таблице включают одинаковый 28-байтовый заголовок SPAR. Отрицательная Δ означает уменьшение размера.\n\n");
+        markdown.append("| Файл | SPAR-sphere | SPAR-context | Δ против sphere | SPAR-deflate | Δ против deflate | SPAR-auto |\n");
+        markdown.append("|---|---:|---:|---:|---:|---:|---:|---|\n");
+        for (FileBenchmark benchmark : benchmarks) {
+            Measurement sphere = measurement(benchmark, "SPAR-sphere");
+            Measurement context = measurement(benchmark, "SPAR-context");
+            Measurement deflate = measurement(benchmark, "SPAR-deflate");
+            Measurement auto = measurement(benchmark, "SPAR-auto");
+            markdown.append('|').append(benchmark.file()).append('|')
+                    .append(sphere.bytes()).append('|').append(context.bytes()).append('|')
+                    .append(String.format(Locale.ROOT, "%+d", context.bytes() - sphere.bytes())).append('|')
+                    .append(deflate.bytes()).append('|')
+                    .append(String.format(Locale.ROOT, "%+d", context.bytes() - deflate.bytes())).append('|')
+                    .append(auto.bytes()).append("|\n");
+        }
+
         markdown.append("\n## Подробные результаты\n");
         for (FileBenchmark benchmark : benchmarks) {
             markdown.append("\n### ").append(benchmark.file()).append("\n\n");
@@ -282,16 +305,17 @@ public final class SferaCli {
         System.out.printf(Locale.ROOT,
                 "%nRoute quality: %s (%d bytes); raw Deflate: %d bytes (%.4f bits/byte)%n",
                 input, original.length, rawDeflateBytes, bitsPerByte(rawDeflateBytes, original.length));
-        System.out.println("Entropy is a zero-order histogram estimate; byte sizes exclude the 28-byte SPAR header.");
-        System.out.printf("%4s %12s %12s %9s %9s %9s %9s %9s %6s %6s %6s %8s %8s %8s%n",
-                "map", "route-B", "deflate-B", "H(source)", "H(rank)", "LEB128", "Deflate",
-                "mean", "p50", "p95", "p99", "rank=0%", "<=7%", ">=128%");
+        System.out.println("H0 is marginal entropy; H1 is conditioned on the current byte. Byte sizes exclude the SPAR header.");
+        System.out.printf("%4s %12s %12s %10s %10s %10s %10s %9s %9s %9s %6s %6s %6s %8s %8s %8s%n",
+                "map", "route-B", "deflate-B", "H0(source)", "H0(rank)", "H1(source)", "H1(rank)",
+                "LEB128", "Deflate", "mean", "p50", "p95", "p99", "rank=0%", "<=7%", ">=128%");
         for (int mapId : mapIds) {
             RouteMetrics metrics = SphereRouteTransform.measure(original, mapId);
             System.out.printf(Locale.ROOT,
-                    "%4d %12d %12d %9.4f %9.4f %9.4f %9.4f %9.3f %6d %6d %6d %8.3f %8.3f %8.3f%n",
+                    "%4d %12d %12d %10.4f %10.4f %10.4f %10.4f %9.4f %9.4f %9.3f %6d %6d %6d %8.3f %8.3f %8.3f%n",
                     mapId, metrics.routeBytes(), metrics.routeDeflateBytes(),
                     metrics.sourceEntropyBitsPerByte(), metrics.rankEntropyBitsPerByte(),
+                    metrics.sourceConditionalEntropyBitsPerByte(), metrics.rankConditionalEntropyBitsPerByte(),
                     metrics.leb128BitsPerByte(), metrics.deflateBitsPerByte(), metrics.meanRank(),
                     metrics.percentile(0.50), metrics.percentile(0.95), metrics.percentile(0.99),
                     metrics.ranksAtMostPercent(0), metrics.ranksAtMostPercent(7),
@@ -323,16 +347,18 @@ public final class SferaCli {
                 .append(System.getProperty("os.arch")).append("`\n\n");
 
         markdown.append("## Методика\n\n")
-                .append("- **H(source)** и **H(rank)** — нулевой порядок энтропии `-Σ p·log₂(p)`, пересчитанный в биты на исходный байт. ")
+                .append("- **H0(source)** и **H0(rank)** — нулевой порядок энтропии `-Σ p·log₂(p)`, пересчитанный в биты на исходный байт. ")
                 .append("Это оценки гистограмм, а не размер реального архива.\n")
+                .append("- **H1(source)** и **H1(rank)** — эмпирическая условная энтропия при известном текущем байте/вершине. ")
+                .append("Первый байт имеет отдельный начальный контекст; все значения пересчитаны на исходный байт.\n")
                 .append("- **LEB128** — точная стоимость unsigned LEB128 до Deflate, также в битах на исходный байт.\n")
                 .append("- **Deflate** — точный размер сжатого маршрута в битах на исходный байт. Raw Deflate — тот же кодек непосредственно над исходником.\n")
                 .append("- **P50/P95/P99** — nearest-rank перцентили рангов. Первый байт входит в статистику: он кодируется непосредственно как ранг 0…255.\n")
                 .append("- Диапазоны рангов показывают долю переходов; ранги 128…255 требуют двух байтов LEB128, остальные — одного.\n\n");
 
         markdown.append("## Сводка: лучшая карта по фактическому Deflate\n\n");
-        markdown.append("| Файл | Исходник | Raw Deflate | Карта | Route Deflate | Δ против Raw | H(source) | H(rank) | LEB128 | Deflate |\n");
-        markdown.append("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n");
+        markdown.append("| Файл | Исходник | Raw Deflate | Карта | Route Deflate | Δ против Raw | H0(source) | H0(rank) | H1(source) | H1(rank) | LEB128 | Deflate |\n");
+        markdown.append("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n");
         for (FileRouteQuality file : filesQuality) {
             RouteMetrics best = bestRoute(file.maps());
             markdown.append('|').append(file.file()).append('|')
@@ -341,6 +367,8 @@ public final class SferaCli {
                     .append(String.format(Locale.ROOT, "%+d", best.routeDeflateBytes() - file.rawDeflateBytes())).append('|')
                     .append(format(best.sourceEntropyBitsPerByte())).append('|')
                     .append(format(best.rankEntropyBitsPerByte())).append('|')
+                    .append(format(best.sourceConditionalEntropyBitsPerByte())).append('|')
+                    .append(format(best.rankConditionalEntropyBitsPerByte())).append('|')
                     .append(format(best.leb128BitsPerByte())).append('|')
                     .append(format(best.deflateBitsPerByte())).append("|\n");
         }
@@ -350,11 +378,12 @@ public final class SferaCli {
             markdown.append("\n### ").append(file.file()).append("\n\n");
             markdown.append("Исходник: ").append(file.originalSize()).append(" байт; Raw Deflate: ")
                     .append(file.rawDeflateBytes()).append(" байт.\n\n");
-            markdown.append("| Карта | Средний ранг | P50 | P95 | P99 | rank=0, % | 1–7, % | 8–31, % | 32–127, % | 128–255, % | LEB128 | Deflate |\n");
-            markdown.append("|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n");
+            markdown.append("| Карта | Средний ранг | H1(rank) | P50 | P95 | P99 | rank=0, % | 1–7, % | 8–31, % | 32–127, % | 128–255, % | LEB128 | Deflate |\n");
+            markdown.append("|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n");
             for (RouteMetrics metrics : file.maps()) {
                 markdown.append('|').append(metrics.mapId()).append('|')
                         .append(String.format(Locale.ROOT, "%.3f", metrics.meanRank())).append('|')
+                        .append(format(metrics.rankConditionalEntropyBitsPerByte())).append('|')
                         .append(metrics.percentile(0.50)).append('|')
                         .append(metrics.percentile(0.95)).append('|')
                         .append(metrics.percentile(0.99)).append('|')
@@ -369,8 +398,9 @@ public final class SferaCli {
         }
 
         markdown.append("\n## Границы интерпретации\n\n")
-                .append("Снижение H(rank) относительно H(source) показывает полезное изменение маргинального распределения, но не гарантирует выигрыш после кодирования. ")
-                .append("Deflate дополнительно использует повторяющиеся последовательности, поэтому его размер не обязан совпадать с нулевым порядком энтропии. ")
+                .append("Снижение H0(rank) или H1(rank) относительно H(source) показывает изменение распределения, но не гарантирует выигрыш после кодирования. ")
+                .append("Deflate дополнительно использует повторяющиеся последовательности, поэтому его размер не обязан совпадать с энтропией гистограммы. ")
+                .append("H1 вычислен на том же потоке и не учитывает цену адаптации кодера; фактический Sphere Context проверяется отдельно. ")
                 .append("Сравнение карт выполнено на всём корпусе без обучения; выбор лучшей карты по каждому файлу является диагностикой, а не честной оценкой обобщения обученной модели.\n");
 
         Path absolute = output.toAbsolutePath();
@@ -427,6 +457,13 @@ public final class SferaCli {
         return files;
     }
 
+    private static Measurement measurement(FileBenchmark benchmark, String name) {
+        return benchmark.measurements().stream()
+                .filter(candidate -> candidate.name().equals(name))
+                .findFirst()
+                .orElseThrow(() -> new IllegalStateException("Missing measurement " + name));
+    }
+
     private static Measurement measure(String name, byte[] original, Encoder encoder, Decoder decoder) throws Exception {
         long encodeStart = System.nanoTime();
         byte[] encoded = encoder.encode(original);
@@ -464,9 +501,9 @@ public final class SferaCli {
     }
 
     private static void printUsage() {
-        System.out.println("SferaPi 0.4.0 — SPAR research codec");
+        System.out.println("SferaPi 0.5.0 — SPAR research codec");
         System.out.println("Usage:");
-        System.out.println("  compress <input> <output.spar> [auto|raw|deflate|sphere] [--image sphere.png] [--steps N]");
+        System.out.println("  compress <input> <output.spar> [auto|raw|deflate|sphere|sphere-context] [--image sphere.png] [--steps N]");
         System.out.println("  decompress <input.spar> <output>");
         System.out.println("  visualize <input|archive.spar> <sphere.png> [mapId] [steps]");
         System.out.println("  bench <input> [more inputs...]");

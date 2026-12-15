@@ -2,7 +2,7 @@
 
 **SPAR — Spherical Pi Adaptive Representation** — исследовательский формат и кодек для проверки идеи адаптивных маршрутов на сфере. Расширение файла: `.spar`.
 
-Проект не предполагает, что π или геометрия обходят энтропию. Каждый результат измеряется по полному размеру архива и проверяется точным восстановлением. В автоматическом режиме участвуют raw, Deflate и сферический маршрут; выбирается наименьший вариант.
+Проект не предполагает, что π или геометрия обходят энтропию. Каждый результат измеряется по полному размеру архива и проверяется точным восстановлением. В автоматическом режиме участвуют raw, Deflate, сферический маршрут и контекстное кодирование рангов; выбирается наименьший вариант.
 
 ## Требования и сборка
 
@@ -14,24 +14,25 @@
 ./gradlew :cli:jar
 ```
 
-Исполняемый jar: `cli/build/libs/cli-0.4.0.jar`.
+Исполняемый jar: `cli/build/libs/cli-0.5.0.jar`.
 
 ## Использование
 
 ```bash
-java -jar cli/build/libs/cli-0.4.0.jar compress input.txt output.spar
-java -jar cli/build/libs/cli-0.4.0.jar compress input.txt output.spar sphere
-java -jar cli/build/libs/cli-0.4.0.jar decompress output.spar restored.txt
-java -jar cli/build/libs/cli-0.4.0.jar compress input.txt output.spar sphere --image sphere.png --steps 160
-java -jar cli/build/libs/cli-0.4.0.jar visualize output.spar sphere-from-archive.png
-java -jar cli/build/libs/cli-0.4.0.jar visualize input.txt sphere-map-2.png 2 240
-java -jar cli/build/libs/cli-0.4.0.jar bench input.txt random.bin mixed.bin
-java -jar cli/build/libs/cli-0.4.0.jar report benchmark-data reports/corpus-report.md
-java -jar cli/build/libs/cli-0.4.0.jar route-quality benchmark-data/text/natural-en.txt all
-java -jar cli/build/libs/cli-0.4.0.jar route-report benchmark-data reports/route-quality-report.md
+java -jar cli/build/libs/cli-0.5.0.jar compress input.txt output.spar
+java -jar cli/build/libs/cli-0.5.0.jar compress input.txt output.spar sphere
+java -jar cli/build/libs/cli-0.5.0.jar compress input.txt output.spar sphere-context
+java -jar cli/build/libs/cli-0.5.0.jar decompress output.spar restored.txt
+java -jar cli/build/libs/cli-0.5.0.jar compress input.txt output.spar sphere --image sphere.png --steps 160
+java -jar cli/build/libs/cli-0.5.0.jar visualize output.spar sphere-from-archive.png
+java -jar cli/build/libs/cli-0.5.0.jar visualize input.txt sphere-map-2.png 2 240
+java -jar cli/build/libs/cli-0.5.0.jar bench input.txt random.bin mixed.bin
+java -jar cli/build/libs/cli-0.5.0.jar report benchmark-data reports/corpus-report.md
+java -jar cli/build/libs/cli-0.5.0.jar route-quality benchmark-data/text/natural-en.txt all
+java -jar cli/build/libs/cli-0.5.0.jar route-report benchmark-data reports/route-quality-report.md
 ```
 
-Режимы `auto`, `raw`, `deflate`, `sphere`. Команда `bench` сравнивает Raw, Deflate, GZIP, SPAR-deflate, SPAR-sphere и SPAR-auto: размер, относительный коэффициент, время кодирования и декодирования, точность round-trip. Если установлен 7-Zip, добавляются 7z-LZMA2 и 7z-PPMd. Путь к исполняемому файлу можно задать через `SFERAPI_7ZIP`. Команда `report` формирует Markdown по всему каталогу тестового корпуса. Это однопроходные прикладные замеры, а не JMH-бенчмарк.
+Режимы `auto`, `raw`, `deflate`, `sphere`, `sphere-context`. Команда `bench` сравнивает Raw, Deflate, GZIP, SPAR-deflate, SPAR-sphere, SPAR-context и SPAR-auto: размер, относительный коэффициент, время кодирования и декодирования, точность round-trip. Если установлен 7-Zip, добавляются 7z-LZMA2 и 7z-PPMd. Путь к исполняемому файлу можно задать через `SFERAPI_7ZIP`. Команда `report` формирует Markdown по всему каталогу тестового корпуса. Это однопроходные прикладные замеры, а не JMH-бенчмарк.
 
 ## Тестовый корпус
 
@@ -41,7 +42,7 @@ java -jar cli/build/libs/cli-0.4.0.jar route-report benchmark-data reports/route
 
 ## Качество маршрута
 
-`route-quality` измеряет одну карту или все четыре: точный размер LEB128 и Deflate, средний ранг, P50/P95/P99, доли диапазонов рангов, нулевой порядок энтропии исходных байтов и рангов. `route-report` выполняет те же измерения рекурсивно по корпусу и формирует Markdown с лучшей картой и подробным распределением по каждому файлу.
+`route-quality` измеряет одну карту или все четыре: точный размер LEB128 и Deflate, средний ранг, P50/P95/P99, доли диапазонов рангов, нулевой порядок энтропии и условную энтропию H1 при известной текущей вершине. `route-report` выполняет те же измерения рекурсивно по корпусу и формирует Markdown с лучшей картой и подробным распределением по каждому файлу.
 
 Энтропия гистограммы является диагностической оценкой, а не размером реального архива. Размеры маршрута в отчёте не включают 28-байтовый заголовок SPAR; это позволяет отдельно видеть стоимость преобразования и контейнера. Измерение не меняет формат архива и не влияет на совместимость.
 
@@ -55,7 +56,7 @@ java -jar cli/build/libs/cli-0.4.0.jar route-report benchmark-data reports/route
 
 ## Структура
 
-- `core` — контейнер, BBP-генератор коротких участков π, сферическое преобразование, Deflate и проверка CRC32C;
+- `core` — контейнер, BBP-генератор коротких участков π, сферическое преобразование, Deflate, арифметический контекстный кодер и проверка CRC32C;
 - `cli` — сжатие, восстановление, PNG-визуализация и сравнение файлов.
 
 ## Сферическое преобразование
@@ -66,6 +67,12 @@ java -jar cli/build/libs/cli-0.4.0.jar route-report benchmark-data reports/route
 
 Ранги записываются unsigned LEB128 и дополнительно проходят через Deflate. Вещественные координаты в архив не попадают.
 
+## Экспериментальный Sphere Context
+
+`sphere-context` использует ту же геометрию и те же ранги, но заменяет LEB128 + Deflate 32-битным арифметическим кодером. Для каждой текущей вершины существует отдельная адаптивная таблица из 256 частот; первый байт использует дополнительный начальный контекст. Таблицы создаются одинаково в кодере и декодере, увеличивают частоту выбранного ранга и периодически масштабируются. В архив не записываются частоты или координаты.
+
+Это изолированный эксперимент: дальние LZ-совпадения пока не моделируются. Принудительный режим выбирает лучшую из четырёх карт только среди контекстных payload; `auto` дополнительно сравнивает все прежние варианты. Новый codec ID — `3`, контейнер и CRC32C прежние.
+
 ## Формат SPAR v1
 
 Все многобайтовые поля — big-endian.
@@ -74,7 +81,7 @@ java -jar cli/build/libs/cli-0.4.0.jar route-report benchmark-data reports/route
 |---:|---:|---|
 | 0 | 4 | Magic `SPAR` |
 | 4 | 1 | Версия, `1` |
-| 5 | 1 | Codec: `0=raw`, `1=deflate`, `2=sphere` |
+| 5 | 1 | Codec: `0=raw`, `1=deflate`, `2=sphere`, `3=sphere-context` |
 | 6 | 1 | Flags, пока `0` |
 | 7 | 1 | ID сферической карты |
 | 8 | 8 | Исходный размер |
@@ -86,8 +93,9 @@ java -jar cli/build/libs/cli-0.4.0.jar route-report benchmark-data reports/route
 
 - Файл целиком загружается в память; потокового API пока нет.
 - Сферический ранг ищется линейно среди 256 вершин.
-- Deflate используется как готовый энтропийный этап, поэтому измеряется польза маршрутного предсказания, а не нового энтропийного кодера.
+- В `sphere` используется готовый Deflate; в `sphere-context` есть собственный арифметический этап, но нет модели дальних совпадений.
 - Начальные карты не обучаются на корпусе; адаптация происходит только по уже обработанным переходам.
+- На коротких или малопредсказуемых контекстах обучение частот может стоить больше, чем даёт контекстное разделение.
 - Поддерживается только сжатие без потерь.
 
-По результатам `route-report` следующий эксперимент — измерить условную энтропию рангов с учётом текущей вершины и проверить контекстный энтропийный кодер с отдельной моделью дальних повторов. Оптимизация начальной карты имеет второй приоритет: адаптивный move-to-front быстро сглаживает различия между четырьмя π-картами. После этого имеет смысл добавлять специальные модели для UTF-8, изображений и видео и переходить к потоковому формату.
+Результаты 0.5.0 показывают, что контекстный кодер уменьшает большинство сферических маршрутов и впервые обходит SPAR-deflate на части корпуса, но не устраняет потерю дальних повторов. Следующий эксперимент — добавить к ранговой модели явный run/match-механизм и измерять его полную стоимость. Оптимизация начальной карты имеет второй приоритет: адаптивный move-to-front быстро сглаживает различия между четырьмя π-картами.

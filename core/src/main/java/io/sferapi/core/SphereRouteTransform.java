@@ -24,8 +24,8 @@ public final class SphereRouteTransform {
     }
 
     /**
-     * Complete measurements for one reversible route. Entropy values are zero-order
-     * estimates: they describe the marginal histograms, not a proposed bitstream.
+     * Complete measurements for one reversible route. Entropy values are empirical
+     * zero-order and current-byte-conditioned estimates, not a proposed bitstream.
      */
     public record RouteMetrics(
             int mapId,
@@ -36,6 +36,8 @@ public final class SphereRouteTransform {
             int maximumRank,
             double sourceEntropyBits,
             double rankEntropyBits,
+            double sourceConditionalEntropyBits,
+            double rankConditionalEntropyBits,
             long[] rankHistogram
     ) {
         public RouteMetrics {
@@ -57,6 +59,14 @@ public final class SphereRouteTransform {
 
         public double rankEntropyBitsPerByte() {
             return bitsPerInputByte(rankEntropyBits);
+        }
+
+        public double sourceConditionalEntropyBitsPerByte() {
+            return bitsPerInputByte(sourceConditionalEntropyBits);
+        }
+
+        public double rankConditionalEntropyBitsPerByte() {
+            return bitsPerInputByte(rankConditionalEntropyBits);
         }
 
         public double leb128BitsPerByte() {
@@ -113,16 +123,22 @@ public final class SphereRouteTransform {
     }
 
     public static byte[] encode(byte[] input, int mapId) {
-        return encode(input, mapId, null);
+        return encode(input, mapId, null, null);
     }
 
     /** Measures the exact route produced by {@link #encode(byte[], int)}. */
     public static RouteMetrics measure(byte[] input, int mapId) {
         long[] rankHistogram = new long[SYMBOL_COUNT];
-        byte[] route = encode(input, mapId, rankHistogram);
+        long[][] rankContexts = new long[SYMBOL_COUNT + 1][SYMBOL_COUNT];
+        byte[] route = encode(input, mapId, rankHistogram, rankContexts);
         long[] sourceHistogram = new long[SYMBOL_COUNT];
+        long[][] sourceContexts = new long[SYMBOL_COUNT + 1][SYMBOL_COUNT];
+        int previous = -1;
         for (byte value : input) {
-            sourceHistogram[Byte.toUnsignedInt(value)]++;
+            int target = Byte.toUnsignedInt(value);
+            sourceHistogram[target]++;
+            sourceContexts[previous < 0 ? SYMBOL_COUNT : previous][target]++;
+            previous = target;
         }
 
         long rankSum = 0;
@@ -142,28 +158,51 @@ public final class SphereRouteTransform {
                 maximumRank,
                 entropyBits(sourceHistogram, input.length),
                 entropyBits(rankHistogram, input.length),
+                conditionalEntropyBits(sourceContexts),
+                conditionalEntropyBits(rankContexts),
                 rankHistogram
         );
     }
 
-    private static byte[] encode(byte[] input, int mapId, long[] rankHistogram) {
+    private static byte[] encode(
+            byte[] input,
+            int mapId,
+            long[] rankHistogram,
+            long[][] rankContexts
+    ) {
         int[][] orders = initialOrders(mapId);
         ByteArrayOutputStream output = new ByteArrayOutputStream(input.length);
         int current = -1;
 
         for (byte value : input) {
             int target = Byte.toUnsignedInt(value);
+            int context = current < 0 ? SYMBOL_COUNT : current;
             int rank = current < 0 ? target : rankAndPromote(orders[current], target);
             writeUnsignedVarInt(output, rank);
             if (rankHistogram != null) {
                 rankHistogram[rank]++;
+            }
+            if (rankContexts != null) {
+                rankContexts[context][rank]++;
             }
             current = target;
         }
         return output.toByteArray();
     }
 
-    private static double entropyBits(long[] histogram, int totalCount) {
+    private static double conditionalEntropyBits(long[][] contexts) {
+        double entropy = 0.0;
+        for (long[] histogram : contexts) {
+            long total = 0;
+            for (long count : histogram) {
+                total += count;
+            }
+            entropy += entropyBits(histogram, total);
+        }
+        return entropy;
+    }
+
+    private static double entropyBits(long[] histogram, long totalCount) {
         if (totalCount == 0) {
             return 0.0;
         }
@@ -279,7 +318,7 @@ public final class SphereRouteTransform {
         return dx * dx + dy * dy + dz * dz;
     }
 
-    private static int rankAndPromote(int[] order, int target) {
+    static int rankAndPromote(int[] order, int target) {
         int rank = 0;
         while (order[rank] != target) {
             rank++;
@@ -288,7 +327,7 @@ public final class SphereRouteTransform {
         return rank;
     }
 
-    private static void promote(int[] order, int rank) {
+    static void promote(int[] order, int rank) {
         if (rank == 0) {
             return;
         }

@@ -19,7 +19,8 @@ public final class SparCodec {
         AUTO,
         RAW,
         DEFLATE,
-        SPHERE;
+        SPHERE,
+        SPHERE_CONTEXT;
 
         public static Mode parse(String value) {
             return valueOf(value.trim().toUpperCase());
@@ -48,11 +49,18 @@ public final class SparCodec {
         if (mode == Mode.AUTO) {
             best = smaller(best, new Candidate(Codec.DEFLATE, 0, DeflateCodec.compress(input)));
         }
-        if (mode == Mode.AUTO || mode == Mode.SPHERE) {
+        if (mode == Mode.AUTO || mode == Mode.SPHERE || mode == Mode.SPHERE_CONTEXT) {
             for (int mapId = 0; mapId < SPHERE_MAP_COUNT; mapId++) {
-                byte[] route = SphereRouteTransform.encode(input, mapId);
-                Candidate sphere = new Candidate(Codec.SPHERE, mapId, DeflateCodec.compress(route));
-                best = smaller(best, sphere);
+                if (mode == Mode.AUTO || mode == Mode.SPHERE) {
+                    byte[] route = SphereRouteTransform.encode(input, mapId);
+                    Candidate sphere = new Candidate(Codec.SPHERE, mapId, DeflateCodec.compress(route));
+                    best = smaller(best, sphere);
+                }
+                if (mode == Mode.AUTO || mode == Mode.SPHERE_CONTEXT) {
+                    byte[] encoded = SphereContextCodec.compress(input, mapId);
+                    Candidate context = new Candidate(Codec.SPHERE_CONTEXT, mapId, encoded);
+                    best = smaller(best, context);
+                }
             }
         }
         if (best == null) {
@@ -86,6 +94,9 @@ public final class SparCodec {
                         : originalSize * 2 + 16;
                 byte[] route = DeflateCodec.decompress(payload, maximumRouteSize);
                 restored = SphereRouteTransform.decode(route, info.mapId(), originalSize);
+            }
+            case SPHERE_CONTEXT -> {
+                restored = SphereContextCodec.decompress(payload, info.mapId(), originalSize);
             }
             default -> throw new IOException("Unsupported codec");
         }

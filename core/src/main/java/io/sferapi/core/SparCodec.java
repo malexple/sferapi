@@ -40,6 +40,10 @@ public final class SparCodec {
         return compress(input, Mode.AUTO);
     }
 
+    public static CostBreakdown analyzeAdaptive(byte[] input) {
+        return SphereContextCodec.analyzeAdaptive(input, 0);
+    }
+
     /** Maps tried by AUTO; the four pi maps differ little because adaptive MTF smooths them. */
     private static final int AUTO_MAP_COUNT = 1;
 

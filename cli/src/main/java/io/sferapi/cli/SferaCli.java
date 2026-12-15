@@ -21,6 +21,7 @@ import java.util.Locale;
 import java.util.stream.Stream;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
+import io.sferapi.core.CostBreakdown;
 
 /** Command-line entry point for experiments with SPAR. */
 public final class SferaCli {
@@ -77,6 +78,17 @@ public final class SferaCli {
             case "route-report" -> {
                 requireArguments(args, 3, 3);
                 writeRouteReport(Path.of(args[1]), Path.of(args[2]));
+            }
+            case "cost" -> {
+                requireArguments(args, 2, 2);
+                Path file = Path.of(args[1]);
+                byte[] original = Files.readAllBytes(file);
+                System.out.printf(Locale.ROOT, "%nFile: %s (%d bytes)%n", file, original.length);
+                printCost(SparCodec.analyzeAdaptive(original));
+            }
+            case "cost-report" -> {
+                requireArguments(args, 3, 3);
+                writeCostReport(Path.of(args[1]), Path.of(args[2]));
             }
             default -> throw new IllegalArgumentException("Unknown command: " + args[0]);
         }
@@ -214,6 +226,70 @@ public final class SferaCli {
                     measurement.name(), measurement.bytes(), ratio(measurement.bytes(), originalSize),
                     measurement.encodeMillis(), measurement.decodeMillis(), measurement.roundtrip() ? "OK" : "FAILED");
         }
+    }
+
+    private static double percentOf(double part, double total) {
+        return total == 0.0 ? 0.0 : part * 100.0 / total;
+    }
+
+    private static double perItem(double bits, long count) {
+        return count == 0 ? 0.0 : bits / count;
+    }
+
+    private static void printCostLine(String name, double bits, double total) {
+        System.out.printf(Locale.ROOT, "%-22s %12.0f bytes %6.1f%%%n", name, bits / 8.0, percentOf(bits, total));
+    }
+
+    private static void printCost(CostBreakdown cost) {
+        double total = cost.totalBits();
+        System.out.printf(Locale.ROOT, "payload %d bytes; modelled %.0f bytes%n", cost.payloadBytes(), total / 8.0);
+        printCostLine("match/literal flags", cost.decisionBits(), total);
+        printCostLine("literal ranks", cost.literalBits(), total);
+        printCostLine("  right after match", cost.literalAfterMatchBits(), total);
+        printCostLine("repeat/new source", cost.sourceBits(), total);
+        printCostLine("distances", cost.distanceBits(), total);
+        printCostLine("lengths", cost.lengthBits(), total);
+        System.out.printf(Locale.ROOT, "literals %d: %.3f bits each; %d right after a match (%.3f bits each)%n",
+                cost.literalCount(), perItem(cost.literalBits(), cost.literalCount()),
+                cost.literalsAfterMatch(), perItem(cost.literalAfterMatchBits(), cost.literalsAfterMatch()));
+        System.out.printf(Locale.ROOT, "matches %d: %d repeat, %d shorter than 4 bytes; cover %d bytes, average length %.1f%n",
+                cost.matchCount(), cost.repMatchCount(), cost.shortMatchCount(), cost.matchedBytes(),
+                cost.matchCount() == 0 ? 0.0 : (double) cost.matchedBytes() / cost.matchCount());
+    }
+
+    private static void writeCostReport(Path corpus, Path output) throws Exception {
+        StringBuilder markdown = new StringBuilder();
+        markdown.append("# Разбивка стоимости SPAR-adaptive\n\n");
+        markdown.append("Сформирован: ").append(Instant.now()).append("\n\n");
+        markdown.append("Доли считаются от модельной стоимости (идеальные биты арифметического кодера). ")
+                .append("Литералы кодируются рангом MTF в контексте предыдущего байта.\n\n");
+        markdown.append("| Файл | Исходник | Payload | Литералы, % | Бит/литерал | Флаги, % | Источник, % | Расстояния, % | Длины, % | Литералов | Совпадений | Ср. длина | После match, % литералов |\n");
+        markdown.append("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n");
+        for (Path file : corpusFiles(corpus)) {
+            byte[] original = Files.readAllBytes(file);
+            CostBreakdown cost = SparCodec.analyzeAdaptive(original);
+            double total = cost.totalBits();
+            markdown.append('|').append(corpus.relativize(file).toString().replace('\\', '/')).append('|')
+                    .append(original.length).append('|').append(cost.payloadBytes()).append('|')
+                    .append(String.format(Locale.ROOT, "%.1f", percentOf(cost.literalBits(), total))).append('|')
+                    .append(String.format(Locale.ROOT, "%.3f", perItem(cost.literalBits(), cost.literalCount()))).append('|')
+                    .append(String.format(Locale.ROOT, "%.1f", percentOf(cost.decisionBits(), total))).append('|')
+                    .append(String.format(Locale.ROOT, "%.1f", percentOf(cost.sourceBits(), total))).append('|')
+                    .append(String.format(Locale.ROOT, "%.1f", percentOf(cost.distanceBits(), total))).append('|')
+                    .append(String.format(Locale.ROOT, "%.1f", percentOf(cost.lengthBits(), total))).append('|')
+                    .append(cost.literalCount()).append('|').append(cost.matchCount()).append('|')
+                    .append(String.format(Locale.ROOT, "%.1f",
+                            cost.matchCount() == 0 ? 0.0 : (double) cost.matchedBytes() / cost.matchCount())).append('|')
+                    .append(String.format(Locale.ROOT, "%.1f",
+                            percentOf(cost.literalsAfterMatch(), cost.literalCount()))).append("|\n");
+            System.out.println("Analysed " + file);
+        }
+        Path absolute = output.toAbsolutePath();
+        if (absolute.getParent() != null) {
+            Files.createDirectories(absolute.getParent());
+        }
+        Files.writeString(output, markdown.toString(), StandardCharsets.UTF_8);
+        System.out.println("Wrote " + output);
     }
 
     private static void writeReport(Path corpus, Path output, SevenZipRunner sevenZip) throws Exception {
@@ -539,6 +615,8 @@ public final class SferaCli {
         System.out.println("  report <benchmark-data-directory> <report.md>");
         System.out.println("  route-quality <input> [mapId|all]");
         System.out.println("  route-report <benchmark-data-directory> <route-report.md>");
+        System.out.println("  cost <file>");
+        System.out.println("  cost-report <corpusDir> <report.md>");
         System.out.println("Optional: set SFERAPI_7ZIP to the 7z/7zz executable.");
     }
 

@@ -15,17 +15,13 @@ final class SphereContextCodec {
     private SphereContextCodec() {
     }
 
-    static byte[] compress(byte[] input, int mapId) {
-        return compress(input, mapId, false, null, false);
-    }
-
     static byte[] compressMatches(byte[] input, int mapId) {
-        byte[] best = compress(input, mapId, true, MatchPolicy.FIXED, false);
-        byte[] adaptive = compress(input, mapId, true, MatchPolicy.ADAPTIVE_LAZY, false);
+        byte[] best = compress(input, mapId, true, MatchPolicy.FIXED, false, null);
+        byte[] adaptive = compress(input, mapId, true, MatchPolicy.ADAPTIVE_LAZY, false, null);
         if (adaptive.length < best.length) {
             best = adaptive;
         }
-        byte[] optimal = compress(input, mapId, true, MatchPolicy.WINDOW_OPTIMAL, false);
+        byte[] optimal = compress(input, mapId, true, MatchPolicy.WINDOW_OPTIMAL, false, null);
         if (optimal.length < best.length) {
             best = optimal;
         }
@@ -33,12 +29,17 @@ final class SphereContextCodec {
     }
 
     static byte[] compressMatchesWindow(byte[] input, int mapId) {
-        return compress(input, mapId, true, MatchPolicy.WINDOW_OPTIMAL, false);
+        return compress(input, mapId, true, MatchPolicy.WINDOW_OPTIMAL, false, null);
     }
 
-    /** Window-optimal parsing with adaptive distance/length coding and repeat-distance cache. */
     static byte[] compressMatchesAdaptive(byte[] input, int mapId) {
-        return compress(input, mapId, true, MatchPolicy.WINDOW_OPTIMAL, true);
+        return compress(input, mapId, true, MatchPolicy.WINDOW_OPTIMAL, true, null);
+    }
+
+    static CostBreakdown analyzeAdaptive(byte[] input, int mapId) {
+        CostCollector stats = new CostCollector();
+        byte[] payload = compress(input, mapId, true, MatchPolicy.WINDOW_OPTIMAL, true, stats);
+        return stats.toBreakdown(input.length, payload.length);
     }
 
     static byte[] decompress(byte[] input, int mapId, int originalSize) throws IOException {
@@ -53,12 +54,17 @@ final class SphereContextCodec {
         return decompress(input, mapId, originalSize, true, true);
     }
 
+    static byte[] compress(byte[] input, int mapId) {
+        return compress(input, mapId, false, null, false, null);
+    }
+
     private static byte[] compress(
             byte[] input,
             int mapId,
             boolean allowMatches,
             MatchPolicy matchPolicy,
-            boolean adaptiveMatchCoding
+            boolean adaptiveMatchCoding,
+            CostCollector stats
     ) {
         if (input.length == 0) {
             return new byte[0];
@@ -72,6 +78,7 @@ final class SphereContextCodec {
         ArithmeticEncoder encoder = new ArithmeticEncoder();
         int current = -1;
         int position = 0;
+        boolean afterMatch = false;
         ParseWindow window = null;
 
         while (position < input.length) {
@@ -96,6 +103,12 @@ final class SphereContextCodec {
                 match = matchFinder.findRep(position, current, orders, ranks, decisions, window);
             }
             if (match != null) {
+                if (stats != null) {
+                    stats.decisionBits += MatchFinder.bitCost(decisions[context], 1);
+                    if (matchCoder != null) {
+                        matchCoder.account(stats, match.distance(), match.length());
+                    }
+                }
                 encoder.encode(decisions[context], 1);
                 if (matchCoder != null) {
                     matchCoder.encode(encoder, match.distance(), match.length());
@@ -114,11 +127,15 @@ final class SphereContextCodec {
                 if (matchPolicy == MatchPolicy.WINDOW_OPTIMAL) {
                     matchFinder.ensureInserted(position);
                 }
+                afterMatch = true;
                 continue;
             }
 
             int target = Byte.toUnsignedInt(input[position]);
             if (allowMatches) {
+                if (stats != null) {
+                    stats.decisionBits += MatchFinder.bitCost(decisions[context], 0);
+                }
                 encoder.encode(decisions[context], 0);
                 if (matchPolicy != MatchPolicy.WINDOW_OPTIMAL) {
                     matchFinder.insert(position);
@@ -127,6 +144,16 @@ final class SphereContextCodec {
             int rank = current < 0
                     ? target
                     : SphereRouteTransform.rankAndPromote(orders[current], target);
+            if (stats != null) {
+                double bits = MatchFinder.bitCost(ranks[context], rank);
+                stats.literalBits += bits;
+                stats.literalCount++;
+                if (afterMatch) {
+                    stats.literalAfterMatchBits += bits;
+                    stats.literalsAfterMatch++;
+                }
+            }
+            afterMatch = false;
             encoder.encode(ranks[context], rank);
             current = target;
             position++;
@@ -220,6 +247,27 @@ final class SphereContextCodec {
         FIXED,
         ADAPTIVE_LAZY,
         WINDOW_OPTIMAL
+    }
+
+    private static final class CostCollector {
+        private long literalCount;
+        private long literalsAfterMatch;
+        private long matchCount;
+        private long repMatchCount;
+        private long shortMatchCount;
+        private long matchedBytes;
+        private double decisionBits;
+        private double literalBits;
+        private double literalAfterMatchBits;
+        private double sourceBits;
+        private double distanceBits;
+        private double lengthBits;
+
+        private CostBreakdown toBreakdown(long originalSize, long payloadBytes) {
+            return new CostBreakdown(originalSize, payloadBytes, literalCount, literalsAfterMatch,
+                    matchCount, repMatchCount, shortMatchCount, matchedBytes,
+                    decisionBits, literalBits, literalAfterMatchBits, sourceBits, distanceBits, lengthBits);
+        }
     }
 
     /** Bounded hash-chain search with an adaptive estimate of the RANK alternative. */
@@ -854,14 +902,25 @@ final class SphereContextCodec {
     }
 
     /** Adaptive match distance/length coding with a 4-entry repeat-distance cache. */
+    /** Adaptive match distance/length coding with a 4-entry repeat-distance cache. */
     private static final class MatchCoder {
         private static final int REPS = 4;
+        private static final int REP_MINIMUM_MATCH = 2;
+        private static final int LENGTH_DIRECT = 256;
+        private static final int LENGTH_CONTEXTS = 8;
         private final int[] reps = new int[REPS];
         private final FrequencyTable source = new FrequencyTable(REPS + 1);
         private final FrequencyTable distanceBucket = new FrequencyTable(32);
-        private final FrequencyTable[] lengthBucket = {new FrequencyTable(32), new FrequencyTable(32)};
+        private final FrequencyTable[][] lengthDirect = new FrequencyTable[2][LENGTH_CONTEXTS];
+        private final FrequencyTable lengthEscape = new FrequencyTable(32);
         private final FrequencyTable uniform = new FrequencyTable(2, false);
-        private static final int REP_MINIMUM_MATCH = 2;
+        private int previousLengthContext;
+
+        private MatchCoder() {
+            for (FrequencyTable[] row : lengthDirect) {
+                Arrays.setAll(row, ignored -> new FrequencyTable(LENGTH_DIRECT + 1));
+            }
+        }
 
         private static int bucket(int value) {
             return 31 - Integer.numberOfLeadingZeros(value);
@@ -876,28 +935,56 @@ final class SphereContextCodec {
             return -1;
         }
 
+        private FrequencyTable lengthTable(int rep) {
+            return lengthDirect[rep >= 0 ? 1 : 0][previousLengthContext];
+        }
+
+        private double lengthCost(int rep, int lengthValue) {
+            FrequencyTable table = lengthTable(rep);
+            if (lengthValue <= LENGTH_DIRECT) {
+                return MatchFinder.bitCost(table, lengthValue - 1);
+            }
+            int excess = lengthValue - LENGTH_DIRECT;
+            return MatchFinder.bitCost(table, LENGTH_DIRECT)
+                    + MatchFinder.bitCost(lengthEscape, bucket(excess)) + bucket(excess);
+        }
+
         /** Estimated bits for a match, without the match/literal decision flag. */
         private double cost(int distance, int length) {
             int rep = repIndex(distance);
-            int lengthValue = lengthValue(rep, length);
             double bits = rep >= 0
                     ? MatchFinder.bitCost(source, rep)
                     : MatchFinder.bitCost(source, REPS)
                     + MatchFinder.bitCost(distanceBucket, bucket(distance)) + bucket(distance);
-            return bits + MatchFinder.bitCost(lengthBucket[rep >= 0 ? 1 : 0], bucket(lengthValue))
-                    + bucket(lengthValue);
+            return bits + lengthCost(rep, lengthValue(rep, length));
+        }
+
+        private void account(CostCollector stats, int distance, int length) {
+            int rep = repIndex(distance);
+            stats.sourceBits += MatchFinder.bitCost(source, rep >= 0 ? rep : REPS);
+            if (rep >= 0) {
+                stats.repMatchCount++;
+            } else {
+                stats.distanceBits += MatchFinder.bitCost(distanceBucket, bucket(distance)) + bucket(distance);
+            }
+            stats.lengthBits += lengthCost(rep, lengthValue(rep, length));
+            stats.matchCount++;
+            stats.matchedBytes += length;
+            if (length < MINIMUM_MATCH) {
+                stats.shortMatchCount++;
+            }
         }
 
         private void encode(ArithmeticEncoder encoder, int distance, int length) {
             int rep = repIndex(distance);
+            if (rep < 0 && length < MINIMUM_MATCH) {
+                throw new IllegalStateException("New-distance match is shorter than the minimum");
+            }
             encoder.encode(source, rep >= 0 ? rep : REPS);
             if (rep < 0) {
                 writeNumber(encoder, distanceBucket, distance);
             }
-            if (rep < 0 && length < MINIMUM_MATCH) {
-                throw new IllegalStateException("New-distance match is shorter than the minimum");
-            }
-            writeNumber(encoder, lengthBucket[rep >= 0 ? 1 : 0], lengthValue(rep, length));
+            writeLength(encoder, rep, lengthValue(rep, length));
             touch(rep, distance);
         }
 
@@ -908,9 +995,32 @@ final class SphereContextCodec {
             if (distance <= 0 || distance > Integer.MAX_VALUE) {
                 throw new IOException("Invalid match distance");
             }
-            long length = readNumber(decoder, lengthBucket[rep >= 0 ? 1 : 0]) + (rep >= 0 ? REP_MINIMUM_MATCH : MINIMUM_MATCH) - 1L;
+            long lengthValue = readLength(decoder, rep);
+            long length = lengthValue + (rep >= 0 ? REP_MINIMUM_MATCH : MINIMUM_MATCH) - 1L;
             touch(rep, (int) distance);
             return new long[] {distance, length};
+        }
+
+        private void writeLength(ArithmeticEncoder encoder, int rep, int lengthValue) {
+            FrequencyTable table = lengthTable(rep);
+            if (lengthValue <= LENGTH_DIRECT) {
+                encoder.encode(table, lengthValue - 1);
+            } else {
+                encoder.encode(table, LENGTH_DIRECT);
+                writeNumber(encoder, lengthEscape, lengthValue - LENGTH_DIRECT);
+            }
+            previousLengthContext = Math.min(bucket(lengthValue), LENGTH_CONTEXTS - 1);
+        }
+
+        private long readLength(ArithmeticDecoder decoder, int rep) throws IOException {
+            FrequencyTable table = lengthTable(rep);
+            int symbol = decoder.decode(table);
+            long value = symbol < LENGTH_DIRECT
+                    ? symbol + 1L
+                    : LENGTH_DIRECT + readNumber(decoder, lengthEscape);
+            previousLengthContext = Math.min(bucket((int) Math.min(value, Integer.MAX_VALUE)),
+                    LENGTH_CONTEXTS - 1);
+            return value;
         }
 
         private void writeNumber(ArithmeticEncoder encoder, FrequencyTable table, int value) {

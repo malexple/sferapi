@@ -38,6 +38,7 @@ final class SphereContextCodec {
 
     static CostBreakdown analyzeAdaptive(byte[] input, int mapId) {
         CostCollector stats = new CostCollector();
+        stats.analyzer = new ContextRankAnalyzer(input);
         byte[] payload = compress(input, mapId, true, MatchPolicy.WINDOW_OPTIMAL, true, stats);
         return stats.toBreakdown(input.length, payload.length);
     }
@@ -106,7 +107,7 @@ final class SphereContextCodec {
                 if (stats != null) {
                     stats.decisionBits += MatchFinder.bitCost(decisions[context], 1);
                     if (matchCoder != null) {
-                        matchCoder.account(stats, match.distance(), match.length());
+                        matchCoder.account(stats, match.distance(), match.length(), position);
                     }
                 }
                 encoder.encode(decisions[context], 1);
@@ -262,11 +263,105 @@ final class SphereContextCodec {
         private double sourceBits;
         private double distanceBits;
         private double lengthBits;
+        private ContextRankAnalyzer analyzer;
 
         private CostBreakdown toBreakdown(long originalSize, long payloadBytes) {
             return new CostBreakdown(originalSize, payloadBytes, literalCount, literalsAfterMatch,
                     matchCount, repMatchCount, shortMatchCount, matchedBytes,
-                    decisionBits, literalBits, literalAfterMatchBits, sourceBits, distanceBits, lengthBits);
+                    decisionBits, literalBits, literalAfterMatchBits, sourceBits, distanceBits, lengthBits,
+                    analyzer == null ? 0 : analyzer.observations,
+                    analyzer == null ? 0 : analyzer.hits,
+                    analyzer == null ? 0.0 : analyzer.actualBits,
+                    analyzer == null ? 0.0 : analyzer.estimatedBits);
+        }
+    }
+
+    /** Offline estimate: cost of a distance as a rank among earlier positions with the same context. */
+    private static final class ContextRankAnalyzer {
+        private static final int CONTEXT = 3;
+        private static final int MAXIMUM_DEPTH = 256;
+        private static final int MISS = 9;
+
+        private final byte[] input;
+        private final int[] heads = new int[65_536];
+        private final int[] previous;
+        private final FrequencyTable table = new FrequencyTable(MISS + 1);
+        private int inserted = CONTEXT;
+        private long observations;
+        private long hits;
+        private double actualBits;
+        private double estimatedBits;
+
+        private ContextRankAnalyzer(byte[] input) {
+            this.input = input;
+            this.previous = new int[input.length];
+            Arrays.fill(heads, -1);
+        }
+
+        private int hash(int position) {
+            int value = 0;
+            for (int offset = 1; offset <= CONTEXT; offset++) {
+                value = value * 0x2F0B4C27 + Byte.toUnsignedInt(input[position - offset]) + 1;
+            }
+            return (value * 0x9E3779B1) >>> 16;
+        }
+
+        private void insertUpTo(int position) {
+            while (inserted < position) {
+                int hash = hash(inserted);
+                previous[inserted] = heads[hash];
+                heads[hash] = inserted;
+                inserted++;
+            }
+        }
+
+        private boolean sameContext(int left, int right) {
+            for (int offset = 1; offset <= CONTEXT; offset++) {
+                if (input[left - offset] != input[right - offset]) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        private boolean sameRun(int source, int position, int length) {
+            for (int offset = 0; offset < length; offset++) {
+                if (input[source + offset] != input[position + offset]) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        private void observe(int position, int length, double actualDistanceBits) {
+            observations++;
+            actualBits += actualDistanceBits;
+            int found = -1;
+            if (position >= CONTEXT) {
+                insertUpTo(position);
+                int rank = 0;
+                for (int candidate = heads[hash(position)];
+                     candidate >= 0 && rank < MAXIMUM_DEPTH;
+                     candidate = previous[candidate]) {
+                    if (!sameContext(candidate, position)) {
+                        continue;
+                    }
+                    if (sameRun(candidate, position, length)) {
+                        found = rank;
+                        break;
+                    }
+                    rank++;
+                }
+            }
+            if (found >= 0) {
+                int symbol = MatchCoder.bucket(found + 1);
+                estimatedBits += MatchFinder.bitCost(table, symbol) + symbol;
+                table.update(symbol);
+                hits++;
+            } else {
+                estimatedBits += MatchFinder.bitCost(table, MISS) + actualDistanceBits;
+                table.update(MISS);
+            }
         }
     }
 
@@ -959,13 +1054,17 @@ final class SphereContextCodec {
             return bits + lengthCost(rep, lengthValue(rep, length));
         }
 
-        private void account(CostCollector stats, int distance, int length) {
+        private void account(CostCollector stats, int distance, int length, int position) {
             int rep = repIndex(distance);
             stats.sourceBits += MatchFinder.bitCost(source, rep >= 0 ? rep : REPS);
             if (rep >= 0) {
                 stats.repMatchCount++;
             } else {
-                stats.distanceBits += MatchFinder.bitCost(distanceBucket, bucket(distance)) + bucket(distance);
+                double bits = MatchFinder.bitCost(distanceBucket, bucket(distance)) + bucket(distance);
+                stats.distanceBits += bits;
+                if (stats.analyzer != null) {
+                    stats.analyzer.observe(position, length, bits);
+                }
             }
             stats.lengthBits += lengthCost(rep, lengthValue(rep, length));
             stats.matchCount++;

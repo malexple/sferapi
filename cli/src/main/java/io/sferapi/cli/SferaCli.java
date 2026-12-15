@@ -255,6 +255,14 @@ public final class SferaCli {
         System.out.printf(Locale.ROOT, "matches %d: %d repeat, %d shorter than 4 bytes; cover %d bytes, average length %.1f%n",
                 cost.matchCount(), cost.repMatchCount(), cost.shortMatchCount(), cost.matchedBytes(),
                 cost.matchCount() == 0 ? 0.0 : (double) cost.matchedBytes() / cost.matchCount());
+        if (cost.contextObservations() > 0) {
+            System.out.printf(Locale.ROOT,
+                    "context ranks: %d new-distance matches, %.1f%% found; distances %.0f -> %.0f bytes (%.1f%% of the modelled total)%n",
+                    cost.contextObservations(),
+                    percentOf(cost.contextHits(), cost.contextObservations()),
+                    cost.contextActualBits() / 8.0, cost.contextEstimatedBits() / 8.0,
+                    percentOf(cost.contextActualBits() - cost.contextEstimatedBits(), cost.totalBits()));
+        }
     }
 
     private static void writeCostReport(Path corpus, Path output) throws Exception {
@@ -263,8 +271,8 @@ public final class SferaCli {
         markdown.append("Сформирован: ").append(Instant.now()).append("\n\n");
         markdown.append("Доли считаются от модельной стоимости (идеальные биты арифметического кодера). ")
                 .append("Литералы кодируются рангом MTF в контексте предыдущего байта.\n\n");
-        markdown.append("| Файл | Исходник | Payload | Литералы, % | Бит/литерал | Флаги, % | Источник, % | Расстояния, % | Длины, % | Литералов | Совпадений | Ср. длина | После match, % литералов |\n");
-        markdown.append("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n");
+        markdown.append("| Файл | Исходник | Payload | Литералы, % | Бит/литерал | Флаги, % | Источник, % | Расстояния, % | Длины, % | Литералов | Совпадений | Ср. длина | После match, % литералов | Ctx найден, % | Расстояния сейчас, байт | С рангами, байт | Экономия, % |\n");
+        markdown.append("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n");
         for (Path file : corpusFiles(corpus)) {
             byte[] original = Files.readAllBytes(file);
             CostBreakdown cost = SparCodec.analyzeAdaptive(original);
@@ -281,7 +289,14 @@ public final class SferaCli {
                     .append(String.format(Locale.ROOT, "%.1f",
                             cost.matchCount() == 0 ? 0.0 : (double) cost.matchedBytes() / cost.matchCount())).append('|')
                     .append(String.format(Locale.ROOT, "%.1f",
-                            percentOf(cost.literalsAfterMatch(), cost.literalCount()))).append("|\n");
+                            percentOf(cost.literalsAfterMatch(), cost.literalCount()))).append('|')
+                    .append(String.format(Locale.ROOT, "%.1f",
+                            percentOf(cost.contextHits(), cost.contextObservations()))).append('|')
+                    .append(String.format(Locale.ROOT, "%.0f", cost.contextActualBits() / 8.0)).append('|')
+                    .append(String.format(Locale.ROOT, "%.0f", cost.contextEstimatedBits() / 8.0)).append('|')
+                    .append(String.format(Locale.ROOT, "%.1f",
+                            percentOf(cost.contextActualBits() - cost.contextEstimatedBits(), cost.totalBits())))
+                    .append("|\n");;
             System.out.println("Analysed " + file);
         }
         Path absolute = output.toAbsolutePath();

@@ -18,7 +18,11 @@ public record CostBreakdown(
         double literalAfterMatchBits,
         double sourceBits,
         double distanceBits,
-        double lengthBits
+        double lengthBits,
+        long contextObservations,
+        long contextHits,
+        double contextActualBits,
+        double contextEstimatedBits
 ) {
     public double totalBits() {
         return decisionBits + literalBits + sourceBits + distanceBits + lengthBits;

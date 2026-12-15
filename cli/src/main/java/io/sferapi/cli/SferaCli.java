@@ -504,7 +504,7 @@ public final class SferaCli {
     }
 
     private static void printUsage() {
-        System.out.println("SferaPi 0.6.0 — SPAR research codec");
+        System.out.println("SferaPi 0.7.0 — SPAR research codec");
         System.out.println("Usage:");
         System.out.println("  compress <input> <output.spar> [auto|raw|deflate|sphere|sphere-context|sphere-match] [--image sphere.png] [--steps N]");
         System.out.println("  decompress <input.spar> <output>");

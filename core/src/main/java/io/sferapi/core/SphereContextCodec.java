@@ -14,11 +14,13 @@ final class SphereContextCodec {
     }
 
     static byte[] compress(byte[] input, int mapId) {
-        return compress(input, mapId, false);
+        return compress(input, mapId, false, null);
     }
 
     static byte[] compressMatches(byte[] input, int mapId) {
-        return compress(input, mapId, true);
+        byte[] adaptive = compress(input, mapId, true, MatchPolicy.ADAPTIVE_LAZY);
+        byte[] fixed = compress(input, mapId, true, MatchPolicy.FIXED);
+        return adaptive.length <= fixed.length ? adaptive : fixed;
     }
 
     static byte[] decompress(byte[] input, int mapId, int originalSize) throws IOException {
@@ -29,7 +31,7 @@ final class SphereContextCodec {
         return decompress(input, mapId, originalSize, true);
     }
 
-    private static byte[] compress(byte[] input, int mapId, boolean allowMatches) {
+    private static byte[] compress(byte[] input, int mapId, boolean allowMatches, MatchPolicy matchPolicy) {
         if (input.length == 0) {
             return new byte[0];
         }
@@ -37,14 +39,20 @@ final class SphereContextCodec {
         int[][] orders = SphereRouteTransform.initialOrders(mapId);
         FrequencyTable[] ranks = createTables(SphereRouteTransform.SYMBOL_COUNT);
         FrequencyTable[] decisions = allowMatches ? createTables(2) : null;
-        MatchFinder matchFinder = allowMatches ? new MatchFinder(input) : null;
+        MatchFinder matchFinder = allowMatches ? new MatchFinder(input, matchPolicy) : null;
         ArithmeticEncoder encoder = new ArithmeticEncoder();
         int current = -1;
         int position = 0;
 
         while (position < input.length) {
             int context = current < 0 ? INITIAL_CONTEXT : current;
-            Match match = allowMatches ? matchFinder.find(position) : null;
+            Match match = allowMatches
+                    ? matchFinder.find(position, current, orders, ranks, decisions)
+                    : null;
+            if (match != null && matchPolicy == MatchPolicy.ADAPTIVE_LAZY && matchFinder.preferNext(
+                    position, current, orders, ranks, decisions, match)) {
+                match = null;
+            }
             if (match != null) {
                 encoder.encode(decisions[context], 1);
                 encoder.encodeGamma(match.distance());
@@ -135,32 +143,47 @@ final class SphereContextCodec {
         return tables;
     }
 
-    private record Match(int distance, int length) {
+    private record Match(int distance, int length, double saving) {
     }
 
-    /** Bounded hash-chain search over the original byte stream. */
+    private enum MatchPolicy {
+        FIXED,
+        ADAPTIVE_LAZY
+    }
+
+    /** Bounded hash-chain search with an adaptive estimate of the RANK alternative. */
     private static final class MatchFinder {
         private static final int HASH_SIZE = 65_536;
         private static final int MAXIMUM_CANDIDATES = 16;
+        private static final int COST_PROBE_LIMIT = 128;
+        private static final double LOG_2 = Math.log(2.0);
 
         private final byte[] input;
+        private final MatchPolicy policy;
         private final int[] heads = new int[HASH_SIZE];
         private final int[] previous;
 
-        private MatchFinder(byte[] input) {
+        private MatchFinder(byte[] input, MatchPolicy policy) {
             this.input = input;
+            this.policy = policy;
             this.previous = new int[input.length];
             Arrays.fill(heads, -1);
             Arrays.fill(previous, -1);
         }
 
-        private Match find(int position) {
+        private Match find(
+                int position,
+                int current,
+                int[][] orders,
+                FrequencyTable[] ranks,
+                FrequencyTable[] decisions
+        ) {
             if (position + MINIMUM_MATCH > input.length) {
                 return null;
             }
             int hash = hash(position);
             Match best = null;
-            int bestSaving = 0;
+            double bestSaving = 0.0;
             int candidate = heads[hash];
             for (int depth = 0; candidate >= 0 && depth < MAXIMUM_CANDIDATES; depth++) {
                 if (matchesAt(position, candidate)) {
@@ -170,16 +193,95 @@ final class SphereContextCodec {
                         length++;
                     }
                     int distance = position - candidate;
-                    int cost = 1 + gammaBits(distance) + gammaBits(length - MINIMUM_MATCH + 1);
-                    int saving = length * 4 - cost;
+                    double matchCost;
+                    double rankCost;
+                    if (policy == MatchPolicy.FIXED) {
+                        matchCost = 1 + gammaBits(distance) + gammaBits(length - MINIMUM_MATCH + 1);
+                        rankCost = length * 4.0;
+                    } else {
+                        int context = current < 0 ? INITIAL_CONTEXT : current;
+                        matchCost = bitCost(decisions[context], 1)
+                                + gammaBits(distance)
+                                + gammaBits(length - MINIMUM_MATCH + 1);
+                        rankCost = rankCost(position, length, current, orders, ranks, decisions);
+                    }
+                    double saving = rankCost - matchCost;
                     if (saving > bestSaving) {
                         bestSaving = saving;
-                        best = new Match(distance, length);
+                        best = new Match(distance, length, saving);
                     }
                 }
                 candidate = previous[candidate];
             }
             return best;
+        }
+
+        private boolean preferNext(
+                int position,
+                int current,
+                int[][] orders,
+                FrequencyTable[] ranks,
+                FrequencyTable[] decisions,
+                Match match
+        ) {
+            if (position + 1 + MINIMUM_MATCH > input.length) {
+                return false;
+            }
+            Match next = find(position + 1, current, orders, ranks, decisions);
+            return next != null
+                    && next.length() > match.length()
+                    && next.saving() > match.saving() + rankCost(position, 1, current, orders, ranks, decisions);
+        }
+
+        private double rankCost(
+                int position,
+                int length,
+                int current,
+                int[][] orders,
+                FrequencyTable[] ranks,
+                FrequencyTable[] decisions
+        ) {
+            int probeLength = Math.min(length, COST_PROBE_LIMIT);
+            int[][] changedOrders = new int[SphereRouteTransform.SYMBOL_COUNT][];
+            FrequencyTable[] changedRanks = new FrequencyTable[CONTEXTS];
+            FrequencyTable[] changedDecisions = new FrequencyTable[CONTEXTS];
+            int simulatedCurrent = current;
+            double cost = 0.0;
+            for (int offset = 0; offset < probeLength; offset++) {
+                int context = simulatedCurrent < 0 ? INITIAL_CONTEXT : simulatedCurrent;
+                int target = Byte.toUnsignedInt(input[position + offset]);
+                FrequencyTable decision = changedDecisions[context];
+                if (decision == null) {
+                    decision = new FrequencyTable(decisions[context]);
+                    changedDecisions[context] = decision;
+                }
+                cost += bitCost(decision, 0);
+                decision.update(0);
+                int rank;
+                if (simulatedCurrent < 0) {
+                    rank = target;
+                } else {
+                    int[] order = changedOrders[simulatedCurrent];
+                    if (order == null) {
+                        order = orders[simulatedCurrent].clone();
+                        changedOrders[simulatedCurrent] = order;
+                    }
+                    rank = SphereRouteTransform.rankAndPromote(order, target);
+                }
+                FrequencyTable rankFrequencies = changedRanks[context];
+                if (rankFrequencies == null) {
+                    rankFrequencies = new FrequencyTable(ranks[context]);
+                    changedRanks[context] = rankFrequencies;
+                }
+                cost += bitCost(rankFrequencies, rank);
+                rankFrequencies.update(rank);
+                simulatedCurrent = target;
+            }
+            return cost * length / probeLength;
+        }
+
+        private static double bitCost(FrequencyTable frequencies, int symbol) {
+            return -Math.log((double) frequencies.frequency(symbol) / frequencies.total()) / LOG_2;
         }
 
         private void insert(int position) {
@@ -233,6 +335,14 @@ final class SphereContextCodec {
 
         private FrequencyTable(int symbols) {
             this(symbols, true);
+        }
+
+        private FrequencyTable(FrequencyTable source) {
+            this.symbols = source.symbols;
+            this.adaptive = source.adaptive;
+            this.frequencies = source.frequencies.clone();
+            this.tree = source.tree.clone();
+            this.total = source.total;
         }
 
         private FrequencyTable(int symbols, boolean adaptive) {

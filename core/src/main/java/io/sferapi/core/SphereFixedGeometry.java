@@ -97,7 +97,7 @@ final class SphereFixedGeometry {
         return coordinates;
     }
 
-    private static int[][] initialOrders(int[][] coordinates) {
+    static int[][] initialOrders(int[][] coordinates) {
         int[][] orders = new int[SphereRouteTransform.SYMBOL_COUNT][SphereRouteTransform.SYMBOL_COUNT];
         for (int current = 0; current < orders.length; current++) {
             Integer[] sorted = new Integer[SphereRouteTransform.SYMBOL_COUNT];

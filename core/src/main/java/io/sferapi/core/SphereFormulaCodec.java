@@ -20,6 +20,7 @@ final class SphereFormulaCodec {
     private static final int FAMILY_LCG16 = 3;
     private static final int FAMILY_PERIOD = 4;
     private static final int FAMILY_LINEAR = 5;
+    private static final int FAMILY_ORBIT_SHARED = 6;
     private static final int RESIDUAL_ZERO = 0;
     private static final int RESIDUAL_ARITHMETIC = 1;
     private static final int SYMBOLS = SphereRouteTransform.SYMBOL_COUNT;
@@ -106,7 +107,7 @@ final class SphereFormulaCodec {
                 throw new IOException("Rank fallback requires a residual stream");
             }
             int orbitInitial = -1;
-            if (family == FAMILY_ORBIT && residualKind == RESIDUAL_ZERO) {
+            if (isOrbit(family) && residualKind == RESIDUAL_ZERO) {
                 orbitInitial = input.readUnsignedByte();
             }
             byte[] residual = null;
@@ -158,7 +159,7 @@ final class SphereFormulaCodec {
             output.writeByte(model.family());
             writeModel(output, model);
             output.writeByte(residual.zero() ? RESIDUAL_ZERO : RESIDUAL_ARITHMETIC);
-            if (model.family() == FAMILY_ORBIT && residual.zero()) {
+            if (isOrbit(model.family()) && residual.zero()) {
                 output.writeByte(Byte.toUnsignedInt(input[offset]));
             }
             if (!residual.zero()) {
@@ -181,9 +182,12 @@ final class SphereFormulaCodec {
         List<Model> models = new ArrayList<>();
         int[] quaternion = HornRotation.fit(input, offset, length, geometry.coordinates());
         if (quaternion != null) {
-            Model orbit = new Model(FAMILY_ORBIT, 0, 0, 0, quaternion, null);
-            if (orbitIsPromising(input, offset, length, orbit, geometry)) {
-                models.add(orbit);
+            double probeBits = addOrbitCandidates(input, offset, length, geometry, quaternion, models);
+            if (probeBits < 4.0) {
+                int[] refined = HornRotation.refine(input, offset, length, geometry.coordinates(), quaternion);
+                if (!Arrays.equals(quaternion, refined)) {
+                    addOrbitCandidates(input, offset, length, geometry, refined, models);
+                }
             }
         }
         models.addAll(fitLcg(input, offset, length, 8));
@@ -193,7 +197,25 @@ final class SphereFormulaCodec {
         return models;
     }
 
-    private static boolean orbitIsPromising(
+    private static double addOrbitCandidates(
+            byte[] input,
+            int offset,
+            int length,
+            SphereFixedGeometry.Geometry geometry,
+            int[] quaternion,
+            List<Model> models
+    ) {
+        Model orbit = new Model(FAMILY_ORBIT, 0, 0, 0, quaternion, null);
+        double probeBits = orbitProbeBits(input, offset, length, orbit, geometry);
+        if (probeBits >= 6.5) {
+            return probeBits;
+        }
+        models.add(orbit);
+        models.add(new Model(FAMILY_ORBIT_SHARED, 0, 0, 0, quaternion, null));
+        return probeBits;
+    }
+
+    private static double orbitProbeBits(
             byte[] input,
             int offset,
             int length,
@@ -217,7 +239,7 @@ final class SphereFormulaCodec {
             tables[predicted].update(rank);
             current = target;
         }
-        return probeLength <= 1 || bits / (probeLength - 1) < 6.5;
+        return probeLength <= 1 ? 0.0 : bits / (probeLength - 1);
     }
 
     private static List<Model> fitLcg(byte[] input, int offset, int length, int bits) {
@@ -406,17 +428,28 @@ final class SphereFormulaCodec {
                     current = target;
                 }
             }
-            case FAMILY_ORBIT -> {
+            case FAMILY_ORBIT, FAMILY_ORBIT_SHARED -> {
                 int[][] orders = copyOrders(geometry.initialOrders());
-                FrequencyTable[] tables = createTables(SYMBOLS + 1, SYMBOLS);
+                boolean shared = model.family() == FAMILY_ORBIT_SHARED;
+                FrequencyTable[] tables = shared ? new FrequencyTable[SYMBOLS] : createTables(SYMBOLS + 1, SYMBOLS);
+                FrequencyTable initial = shared ? new FrequencyTable(SYMBOLS) : tables[INITIAL_CONTEXT];
+                FrequencyTable global = shared ? new FrequencyTable(SYMBOLS) : null;
                 int current = Byte.toUnsignedInt(input[offset]);
-                encoder.encode(tables[INITIAL_CONTEXT], current);
+                encoder.encode(initial, current);
                 for (int position = 1; position < length; position++) {
                     int predicted = SphereFixedGeometry.nearest(
                             model.quaternion(), current, geometry.coordinates());
                     int target = Byte.toUnsignedInt(input[offset + position]);
                     int rank = SphereRouteTransform.rankAndPromote(orders[predicted], target);
-                    encoder.encode(tables[predicted], rank);
+                    FrequencyTable table = tables[predicted];
+                    if (shared && table == null) {
+                        table = new FrequencyTable(global);
+                        tables[predicted] = table;
+                    }
+                    encoder.encode(table, rank);
+                    if (shared) {
+                        global.update(rank);
+                    }
                     zero &= rank == 0;
                     current = target;
                 }
@@ -486,7 +519,7 @@ final class SphereFormulaCodec {
             SphereFixedGeometry.Geometry geometry
     ) {
         switch (model.family()) {
-            case FAMILY_ORBIT -> {
+            case FAMILY_ORBIT, FAMILY_ORBIT_SHARED -> {
                 int current = Byte.toUnsignedInt(input[offset]);
                 for (int position = 1; position < length; position++) {
                     int predicted = SphereFixedGeometry.nearest(
@@ -558,7 +591,7 @@ final class SphereFormulaCodec {
         boolean zero = residualKind == RESIDUAL_ZERO;
         switch (model.family()) {
             case FAMILY_RANKS -> decodeRanks(output, offset, length, residual, geometry);
-            case FAMILY_ORBIT -> decodeOrbit(output, offset, length, model, residual, zero,
+            case FAMILY_ORBIT, FAMILY_ORBIT_SHARED -> decodeOrbit(output, offset, length, model, residual, zero,
                     orbitInitial, geometry);
             case FAMILY_LCG8 -> decodeLcg8(output, offset, length, model, residual, zero);
             case FAMILY_LCG16 -> decodeLcg16(output, offset, length, model, residual, zero);
@@ -607,14 +640,23 @@ final class SphereFormulaCodec {
         int current;
         ArithmeticDecoder decoder = null;
         int[][] orders = null;
+        boolean shared = model.family() == FAMILY_ORBIT_SHARED;
         FrequencyTable[] tables = null;
+        FrequencyTable global = null;
         if (zero) {
             current = orbitInitial;
         } else {
             decoder = new ArithmeticDecoder(residual);
             orders = copyOrders(geometry.initialOrders());
-            tables = createTables(SYMBOLS + 1, SYMBOLS);
-            current = decoder.decode(tables[INITIAL_CONTEXT]);
+            if (shared) {
+                tables = new FrequencyTable[SYMBOLS];
+                global = new FrequencyTable(SYMBOLS);
+                FrequencyTable initial = new FrequencyTable(SYMBOLS);
+                current = decoder.decode(initial);
+            } else {
+                tables = createTables(SYMBOLS + 1, SYMBOLS);
+                current = decoder.decode(tables[INITIAL_CONTEXT]);
+            }
         }
         output[offset] = (byte) current;
         for (int position = 1; position < length; position++) {
@@ -623,7 +665,15 @@ final class SphereFormulaCodec {
             if (zero) {
                 current = predicted;
             } else {
-                int rank = decoder.decode(tables[predicted]);
+                FrequencyTable table = tables[predicted];
+                if (shared && table == null) {
+                    table = new FrequencyTable(global);
+                    tables[predicted] = table;
+                }
+                int rank = decoder.decode(table);
+                if (shared) {
+                    global.update(rank);
+                }
                 current = orders[predicted][rank];
                 SphereRouteTransform.promote(orders[predicted], rank);
             }
@@ -723,7 +773,7 @@ final class SphereFormulaCodec {
     private static Model readModel(DataInputStream input, int family, int length) throws IOException {
         return switch (family) {
             case FAMILY_RANKS -> RANKS;
-            case FAMILY_ORBIT -> {
+            case FAMILY_ORBIT, FAMILY_ORBIT_SHARED -> {
                 int[] quaternion = new int[4];
                 for (int index = 0; index < 4; index++) {
                     quaternion[index] = input.readShort();
@@ -755,7 +805,7 @@ final class SphereFormulaCodec {
         switch (model.family()) {
             case FAMILY_RANKS -> {
             }
-            case FAMILY_ORBIT -> {
+            case FAMILY_ORBIT, FAMILY_ORBIT_SHARED -> {
                 for (int component : model.quaternion()) {
                     output.writeShort(component);
                 }
@@ -789,6 +839,10 @@ final class SphereFormulaCodec {
         }
         int position = offset + index * 2;
         return (Byte.toUnsignedInt(input[position]) << 8) | Byte.toUnsignedInt(input[position + 1]);
+    }
+
+    private static boolean isOrbit(int family) {
+        return family == FAMILY_ORBIT || family == FAMILY_ORBIT_SHARED;
     }
 
     private static void requireEvenLcgBlock(int length) {

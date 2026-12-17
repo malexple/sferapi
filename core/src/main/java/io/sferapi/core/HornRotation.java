@@ -72,6 +72,80 @@ final class HornRotation {
         return squaredNorm == 0 ? null : quantized;
     }
 
+    /** Deterministic fixed-point pattern search around Horn's estimate; used only by the encoder. */
+    static int[] refine(byte[] input, int offset, int length, int[][] coordinates, int[] initial) {
+        if (initial == null || length < 24) {
+            return initial;
+        }
+        int[] best = initial.clone();
+        int[][] orders = SphereFixedGeometry.initialOrders(coordinates);
+        ProbeCost bestCost = probeCost(input, offset, length, coordinates, orders, best);
+        for (int step = 512; step >= 1; step >>>= 1) {
+            for (int pass = 0; pass < 2; pass++) {
+                int[] passBest = best;
+                ProbeCost passCost = bestCost;
+                for (int component = 0; component < 4; component++) {
+                    for (int direction = -1; direction <= 1; direction += 2) {
+                        int[] candidate = best.clone();
+                        candidate[component] = Math.max(-QUATERNION_SCALE,
+                                Math.min(QUATERNION_SCALE, candidate[component] + direction * step));
+                        if (candidate[component] == best[component]) {
+                            continue;
+                        }
+                        ProbeCost cost = probeCost(input, offset, length, coordinates, orders, candidate);
+                        if (cost.compareTo(passCost) < 0) {
+                            passBest = candidate;
+                            passCost = cost;
+                        }
+                    }
+                }
+                if (passBest == best) {
+                    break;
+                }
+                best = passBest;
+                bestCost = passCost;
+            }
+        }
+        return best;
+    }
+
+    private static ProbeCost probeCost(
+            byte[] input,
+            int offset,
+            int length,
+            int[][] coordinates,
+            int[][] orders,
+            int[] quaternion
+    ) {
+        int samples = Math.min(length - 1, 2048);
+        long rankSum = 0;
+        int mismatches = 0;
+        int current = Byte.toUnsignedInt(input[offset]);
+        for (int sample = 0; sample < samples; sample++) {
+            int position = samples == 1 ? 0 : (int) ((long) sample * (length - 2) / (samples - 1));
+            current = Byte.toUnsignedInt(input[offset + position]);
+            int predicted = SphereFixedGeometry.nearest(quaternion, current, coordinates);
+            int actual = Byte.toUnsignedInt(input[offset + position + 1]);
+            int rank = 0;
+            while (orders[predicted][rank] != actual) {
+                rank++;
+            }
+            rankSum += rank;
+            if (predicted != actual) {
+                mismatches++;
+            }
+        }
+        return new ProbeCost(rankSum, mismatches);
+    }
+
+    private record ProbeCost(long rankSum, int mismatches) implements Comparable<ProbeCost> {
+        @Override
+        public int compareTo(ProbeCost other) {
+            int comparison = Long.compare(rankSum, other.rankSum);
+            return comparison != 0 ? comparison : Integer.compare(mismatches, other.mismatches);
+        }
+    }
+
     private static double[] principalEigenvector(double[][] matrix) {
         double[][] vectors = new double[4][4];
         for (int index = 0; index < 4; index++) {

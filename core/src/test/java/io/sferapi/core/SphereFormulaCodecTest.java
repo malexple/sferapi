@@ -81,6 +81,8 @@ class SphereFormulaCodecTest {
         assertArrayEquals(formula, SphereFormulaCodec.compress(input, 0));
         assertArrayEquals(input, SphereFormulaCodec.decompress(formula, 0, input.length));
         assertArrayEquals(input, SphereFormulaCodec.decompress(formula, 0, input.length));
+        assertEquals(6, Byte.toUnsignedInt(formula[4]),
+                "one 64 KiB block must select the shared-prior orbit family");
         assertTrue(formula.length < context.length * 4 / 5,
                 "formula=" + formula.length + ", context=" + context.length);
         assertTrue(meanOrbitRank(input, 0) < 64.0);

@@ -23,7 +23,8 @@ public final class SparCodec {
         SPHERE,
         SPHERE_CONTEXT,
         SPHERE_MATCH,
-        SPHERE_MATCH_ADAPTIVE;
+        SPHERE_MATCH_ADAPTIVE,
+        SPHERE_FORMULA;
 
         public static Mode parse(String value) {
             return valueOf(value.trim().replace('-', '_').toUpperCase(Locale.ROOT));
@@ -85,6 +86,13 @@ public final class SparCodec {
             Candidate adaptive = new Candidate(Codec.SPHERE_MATCH_ADAPTIVE, 0, encoded);
             best = smaller(best, adaptive);
         }
+        if (auto || mode == Mode.SPHERE_FORMULA) {
+            int maps = auto ? AUTO_MAP_COUNT : SPHERE_MAP_COUNT;
+            for (int mapId = 0; mapId < maps; mapId++) {
+                byte[] encoded = SphereFormulaCodec.compress(input, mapId);
+                best = smaller(best, new Candidate(Codec.SPHERE_FORMULA, mapId, encoded));
+            }
+        }
         if (best == null) {
             throw new IllegalArgumentException("Unsupported compression mode: " + mode);
         }
@@ -133,6 +141,9 @@ public final class SparCodec {
             }
             case SPHERE_MATCH_ADAPTIVE -> {
                 restored = SphereContextCodec.decompressMatchesAdaptive(payload, info.mapId(), originalSize);
+            }
+            case SPHERE_FORMULA -> {
+                restored = SphereFormulaCodec.decompress(payload, info.mapId(), originalSize);
             }
             default -> throw new IOException("Unsupported codec");
         }

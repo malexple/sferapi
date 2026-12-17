@@ -42,7 +42,9 @@ class SpherePngRendererTest {
 
         String[][] modes = {
                 {"sphere-context", "SPHERE_CONTEXT"},
-                {"sphere-match", "SPHERE_MATCH"}
+                {"sphere-match", "SPHERE_MATCH"},
+                {"sphere-match-adaptive", "SPHERE_MATCH_ADAPTIVE"},
+                {"sphere-formula", "SPHERE_FORMULA"}
         };
         for (String[] mode : modes) {
             Path archive = temporaryDirectory.resolve(mode[0] + ".spar");
@@ -54,5 +56,19 @@ class SpherePngRendererTest {
 
             assertArrayEquals(original, Files.readAllBytes(restored));
         }
+    }
+
+    @Test
+    void visualizesFormulaArchiveAfterCheckedDecompression() throws Exception {
+        Path input = temporaryDirectory.resolve("formula.txt");
+        Path archive = temporaryDirectory.resolve("formula.spar");
+        Path image = temporaryDirectory.resolve("formula.png");
+        Files.write(input, "formula-route-".repeat(100).getBytes(StandardCharsets.US_ASCII));
+
+        SferaCli.main(new String[]{"compress", input.toString(), archive.toString(), "sphere-formula"});
+        SferaCli.main(new String[]{"visualize", archive.toString(), image.toString(), "0", "32"});
+
+        assertEquals(Codec.SPHERE_FORMULA, SparCodec.inspect(Files.readAllBytes(archive)).codec());
+        assertNotNull(ImageIO.read(image.toFile()));
     }
 }

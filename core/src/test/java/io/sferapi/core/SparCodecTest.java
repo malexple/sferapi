@@ -151,7 +151,8 @@ class SparCodecTest {
         for (SparCodec.Mode mode : Arrays.asList(
                 SparCodec.Mode.SPHERE_CONTEXT,
                 SparCodec.Mode.SPHERE_MATCH,
-                SparCodec.Mode.SPHERE_MATCH_ADAPTIVE)) {
+                SparCodec.Mode.SPHERE_MATCH_ADAPTIVE,
+                SparCodec.Mode.SPHERE_FORMULA)) {
             byte[] archive = SparCodec.compress(TEXT, mode);
             archive[SparCodec.HEADER_SIZE] ^= 0x40;
             assertThrows(IOException.class, () -> SparCodec.decompress(archive), mode.name());

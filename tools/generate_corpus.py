@@ -146,6 +146,138 @@ def generate_binary() -> None:
     write("mixed/mostly-zeros.bin", bytes(mostly_zeros))
 
 
+class JavaSplittableRandom:
+    """The SplittableRandom subset used by SphereRouteTransform's Fisher-Yates shuffle."""
+
+    MASK = (1 << 64) - 1
+    GAMMA = 0x9E3779B97F4A7C15
+
+    def __init__(self, seed: int):
+        self.seed = seed & self.MASK
+
+    def _next_long(self) -> int:
+        self.seed = (self.seed + self.GAMMA) & self.MASK
+        value = self.seed
+        value = ((value ^ (value >> 30)) * 0xBF58476D1CE4E5B9) & self.MASK
+        value = ((value ^ (value >> 27)) * 0x94D049BB133111EB) & self.MASK
+        return value ^ (value >> 31)
+
+    def _next_int(self) -> int:
+        self.seed = (self.seed + self.GAMMA) & self.MASK
+        value = ((self.seed ^ (self.seed >> 33)) * 0x62A9D9ED799705F5) & self.MASK
+        value = ((value ^ (value >> 28)) * 0xCB24D0A5C88C35B3) & self.MASK
+        return (value >> 32) & 0xFFFFFFFF
+
+    def next_int(self, bound: int) -> int:
+        unsigned = self._next_int()
+        mask = bound - 1
+        if bound & mask == 0:
+            return unsigned & mask
+        value = unsigned >> 1
+        while True:
+            result = value % bound
+            # Java's overflow check, with all bounds here no greater than 256.
+            trial = (value + mask - result) & 0xFFFFFFFF
+            if trial < 0x80000000:
+                return result
+            value = self._next_int() >> 1
+
+
+def round_shift(value: int, bits: int) -> int:
+    half = 1 << (bits - 1)
+    return (value + half) >> bits if value >= 0 else -((-value + half) >> bits)
+
+
+def fixed_sphere_coordinates(map_id: int) -> list[tuple[int, int, int]]:
+    seeds = (0x243F6A88, 0x85A308D3, 0x13198A2E, 0x03707344)
+    symbols = list(range(256))
+    random = JavaSplittableRandom(seeds[map_id] ^ JavaSplittableRandom.GAMMA)
+    for index in range(255, 0, -1):
+        other = random.next_int(index + 1)
+        symbols[index], symbols[other] = symbols[other], symbols[index]
+
+    coordinates = [(0, 0, 0)] * 256
+    cosine, sine = 1 << 30, 0
+    golden_cosine, golden_sine = -791_743_804, 725_302_181
+    for index in range(256):
+        z = (255 - 2 * index) * 128
+        radius_squared = (1 << 30) - z * z
+        root = math.isqrt(radius_squared)
+        radius = root + int(radius_squared - root * root > (root + 1) ** 2 - radius_squared)
+        coordinates[symbols[index]] = (
+            round_shift(radius * cosine, 30),
+            round_shift(radius * sine, 30),
+            z,
+        )
+        cosine, sine = (
+            round_shift(cosine * golden_cosine - sine * golden_sine, 30),
+            round_shift(sine * golden_cosine + cosine * golden_sine, 30),
+        )
+    return coordinates
+
+
+def rotate_fixed(quaternion: tuple[int, int, int, int], vertex: tuple[int, int, int]) -> tuple[int, int, int]:
+    w, x, y, z = quaternion
+    vx, vy, vz = vertex
+    tx = 2 * round_shift(y * vz - z * vy, 15)
+    ty = 2 * round_shift(z * vx - x * vz, 15)
+    tz = 2 * round_shift(x * vy - y * vx, 15)
+    return (
+        vx + round_shift(w * tx, 15) + round_shift(y * tz - z * ty, 15),
+        vy + round_shift(w * ty, 15) + round_shift(z * tx - x * tz, 15),
+        vz + round_shift(w * tz, 15) + round_shift(x * ty - y * tx, 15),
+    )
+
+
+def generate_procedural() -> None:
+    local = random.Random(SEED + 100)
+
+    lcg = bytearray(1024 * 1024)
+    state = 0x4D53
+    for position in range(0, len(lcg), 2):
+        lcg[position] = state >> 8
+        lcg[position + 1] = state & 0xFF
+        state = (20_077 * state + 12_345) & 0xFFFF
+    write("procedural/lcg16-1m.bin", bytes(lcg))
+
+    sine = bytearray(256 * 1024)
+    for index in range(len(sine)):
+        sine[index] = (round(127 + 100 * math.sin(index / 80)) + local.randrange(-1, 2)) & 0xFF
+    write("procedural/sine-noise.bin", bytes(sine))
+
+    template = bytes((index * 7 + 3) & 0xFF for index in range(37))
+    periodic = bytearray(256 * 1024)
+    for index in range(len(periodic)):
+        value = template[index % len(template)]
+        periodic[index] = value ^ (0x40 if local.randrange(97) == 0 else 0)
+    write("procedural/period-noise.bin", bytes(periodic))
+
+    angle = 1.0
+    axis = (0.113, 0.371, 0.922)
+    norm = math.sqrt(sum(component * component for component in axis))
+    sine_half = math.sin(angle / 2)
+    quaternion = tuple(round(value * 32_767) for value in (
+        math.cos(angle / 2), *(component / norm * sine_half for component in axis)
+    ))
+    coordinates = fixed_sphere_coordinates(0)
+    orbit = bytearray(128 * 1024)
+    current = 17
+    orbit[0] = current
+    for position in range(1, len(orbit)):
+        if local.random() < 0.03:
+            current = local.randrange(256)
+        else:
+            rotated = rotate_fixed(quaternion, coordinates[current])
+            current = min(range(256), key=lambda symbol: (
+                sum((rotated[axis_index] - coordinates[symbol][axis_index]) ** 2 for axis_index in range(3)),
+                symbol,
+            ))
+        orbit[position] = current
+    write("procedural/sphere-orbit.bin", bytes(orbit))
+
+    write("procedural/random-256k.bin", local.randbytes(256 * 1024))
+
+
 def scene_image(noisy: bool = False) -> Image.Image:
     width, height = 480, 270
     image = Image.new("RGB", (width, height))
@@ -223,6 +355,7 @@ if __name__ == "__main__":
     generate_text()
     generate_structured()
     generate_binary()
+    generate_procedural()
     generate_images()
     generate_video()
     manifest()

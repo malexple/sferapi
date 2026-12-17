@@ -23,6 +23,8 @@ java -jar cli/build/libs/cli-0.8.0.jar compress input.txt output.spar
 java -jar cli/build/libs/cli-0.8.0.jar compress input.txt output.spar sphere
 java -jar cli/build/libs/cli-0.8.0.jar compress input.txt output.spar sphere-context
 java -jar cli/build/libs/cli-0.8.0.jar compress input.txt output.spar sphere-match
+java -jar cli/build/libs/cli-0.8.0.jar compress input.txt output.spar sphere-match-adaptive
+java -jar cli/build/libs/cli-0.8.0.jar compress input.txt output.spar sphere-formula
 java -jar cli/build/libs/cli-0.8.0.jar decompress output.spar restored.txt
 java -jar cli/build/libs/cli-0.8.0.jar compress input.txt output.spar sphere --image sphere.png --steps 160
 java -jar cli/build/libs/cli-0.8.0.jar visualize output.spar sphere-from-archive.png
@@ -33,11 +35,11 @@ java -jar cli/build/libs/cli-0.8.0.jar route-quality benchmark-data/text/natural
 java -jar cli/build/libs/cli-0.8.0.jar route-report benchmark-data reports/route-quality-report.md
 ```
 
-Режимы `auto`, `raw`, `deflate`, `sphere`, `sphere-context`, `sphere-match`. Команда `bench` сравнивает Raw, Deflate, GZIP, SPAR-deflate, SPAR-sphere, SPAR-context, SPAR-match и SPAR-auto: размер, относительный коэффициент, время кодирования и декодирования, точность round-trip. Если установлен 7-Zip, добавляются 7z-LZMA2 и 7z-PPMd. Путь к исполняемому файлу можно задать через `SFERAPI_7ZIP`. Команда `report` формирует Markdown по всему каталогу тестового корпуса, включая отдельную таблицу различий context, match и Deflate. Это однопроходные прикладные замеры, а не JMH-бенчмарк.
+Режимы `auto`, `raw`, `deflate`, `sphere`, `sphere-context`, `sphere-match`, `sphere-match-adaptive`, `sphere-formula`. Команда `bench` сравнивает Raw, Deflate, GZIP и все кодеки SPAR: размер, относительный коэффициент, время кодирования и декодирования, точность round-trip. Если установлен 7-Zip, добавляются 7z-LZMA2 и 7z-PPMd. Путь к исполняемому файлу можно задать через `SFERAPI_7ZIP`. Команда `report` формирует Markdown по всему каталогу тестового корпуса, включая отдельную таблицу различий context, match и Deflate. Это однопроходные прикладные замеры, а не JMH-бенчмарк.
 
 ## Тестовый корпус
 
-Каталог `benchmark-data` содержит 17 файлов: естественный и синтетический текст, исходный код, JSONL, CSV, SQLite, смешанные и случайные данные, BMP/PNG/JPEG, raw YUV, H.264 и FFV1. Размеры и SHA-256 перечислены в `benchmark-data/manifest.csv`, состав и команды описаны в `benchmark-data/README.md`.
+Каталог `benchmark-data` содержит 22 файла: естественный и синтетический текст, исходный код, JSONL, CSV, SQLite, смешанные и случайные данные, BMP/PNG/JPEG, raw YUV, H.264 и FFV1. Размеры и SHA-256 перечислены в `benchmark-data/manifest.csv`, состав и команды описаны в `benchmark-data/README.md`.
 
 7-Zip не входит в дистрибутив и не нужен для работы самого SPAR. Он используется только как внешний baseline при наличии установленного `7z`, `7zz` или `7za`.
 
@@ -88,6 +90,18 @@ java -jar cli/build/libs/cli-0.8.0.jar route-report benchmark-data reports/route
 
 Codec ID — `4`; принудительный режим перебирает четыре карты, а `auto` принимает match только если полный архив действительно меньше остальных кандидатов.
 
+## Экспериментальный Sphere Formula
+
+`sphere-formula` (codec ID `6`) разбивает вход на независимые блоки по 64 КиБ и сравнивает обычные сферические ранги с четырьмя генеративными семействами: кватернионная орбита, LCG modulo 256/65536, периодический шаблон и байтовая линейная рекуррентность. Для каждого кандидата выполняется пробное арифметическое кодирование остатка; выбирается наименьший блок с учётом параметров и служебных полей.
+
+Если формула точно порождает файл целиком, используется один блок и нулевой остаток не кодируется. Поэтому параметры LCG не повторяются на каждом блоке. Ненулевой остаток всегда восстанавливает исходные байты по модулю 256/65536; для орбиты остаток — MTF-ранг фактической вершины в контексте предсказанной. Следующее предсказание строится от исправленного фактического значения, поэтому ошибка не накапливается.
+
+Кватернион хранится как четыре signed 16-bit компоненты. Предсказание и геометрия карт 0–3 в decoder-пути используют только integer/fixed-point операции; тригонометрия и подгонка Хорна выполняются только в кодере. Каждый блок содержит длину, familyId, параметры, тип остатка и длину арифметического потока. Контейнер SPAR v1 и CRC32C не изменены.
+
+AUTO добавляет formula-кандидата через общий выбор минимального payload. Это не обход энтропии: на данных без короткой порождающей модели выигрыша не ожидается, а AUTO может выбрать Raw или любой прежний кодек.
+
+Полный замер 22 файлов находится в `reports/formula-experiment-report.md`. На процедурном LCG16 1 МиБ архив занимает 40 байт; на случайном контроле AUTO выбирает Raw. Для sine+noise formula меньше Deflate, но уступает Sphere Context; для period/orbit AUTO выбирает более сильного старого кандидата. Эти различия сохранены в отчёте явно и не заменяются ожидаемыми значениями.
+
 ## Формат SPAR v1
 
 Все многобайтовые поля — big-endian.
@@ -96,7 +110,7 @@ Codec ID — `4`; принудительный режим перебирает �
 |---:|---:|---|
 | 0 | 4 | Magic `SPAR` |
 | 4 | 1 | Версия, `1` |
-| 5 | 1 | Codec: `0=raw`, `1=deflate`, `2=sphere`, `3=sphere-context`, `4=sphere-match` |
+| 5 | 1 | Codec: `0=raw`, `1=deflate`, `2=sphere`, `3=sphere-context`, `4=sphere-match`, `5=sphere-match-adaptive`, `6=sphere-formula` |
 | 6 | 1 | Flags, пока `0` |
 | 7 | 1 | ID сферической карты |
 | 8 | 8 | Исходный размер |
@@ -114,6 +128,8 @@ Codec ID — `4`; принудительный режим перебирает �
 - Оконный parsing замораживает частоты на начало окна и не разрешает `MATCH` пересекать его границу; это ограничивает оптимальность и создаёт потенциальные потери на длинных повторах.
 - Начальные карты не обучаются на корпусе; адаптация происходит только по уже обработанным переходам.
 - На коротких или малопредсказуемых контекстах обучение частот может стоить больше, чем даёт контекстное разделение.
+- Formula-перебор и пробное кодирование увеличивают время AUTO; подгонка по выборке может пропустить локальную формулу, но не влияет на точность восстановления.
+- LCG поддерживается только для k=8 и k=16; задача восстановления произвольного LCG modulo 2^32 в этот формат не входит.
 - Поддерживается только сжатие без потерь.
 
 ## Результаты 0.8.0

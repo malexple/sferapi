@@ -1,0 +1,892 @@
+package io.sferapi.core;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.EOFException;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+
+/** Two-part MDL codec: a quantized generator plus an exact arithmetic-coded residual. */
+final class SphereFormulaCodec {
+    static final int BLOCK_SIZE = 65_536;
+
+    private static final int FAMILY_RANKS = 0;
+    private static final int FAMILY_ORBIT = 1;
+    private static final int FAMILY_LCG8 = 2;
+    private static final int FAMILY_LCG16 = 3;
+    private static final int FAMILY_PERIOD = 4;
+    private static final int FAMILY_LINEAR = 5;
+    private static final int RESIDUAL_ZERO = 0;
+    private static final int RESIDUAL_ARITHMETIC = 1;
+    private static final int SYMBOLS = SphereRouteTransform.SYMBOL_COUNT;
+    private static final int INITIAL_CONTEXT = SYMBOLS;
+    private static final int LCG_VERIFY_VALUES = 26;
+    private static final int MAXIMUM_PERIOD = 1024;
+    private static final double LOG_2 = 0.6931471805599453;
+    private static final Model RANKS = new Model(FAMILY_RANKS, 0, 0, 0, null, null);
+
+    private SphereFormulaCodec() {
+    }
+
+    static byte[] compress(byte[] input, int mapId) {
+        if (input.length == 0) {
+            return new byte[] {0};
+        }
+        SphereFixedGeometry.Geometry geometry = SphereFixedGeometry.geometry(mapId);
+
+        // A single exact generator avoids paying for its parameters in every fixed-size block.
+        if (input.length > BLOCK_SIZE) {
+            byte[] best = null;
+            for (Model model : fitModels(input, 0, input.length, geometry)) {
+                if (model.family() != FAMILY_RANKS && zeroResidual(input, 0, input.length, model, geometry)) {
+                    byte[] candidate = encodeBlock(input, 0, input.length, model, geometry, true);
+                    if (best == null || candidate.length < best.length) {
+                        best = candidate;
+                    }
+                }
+            }
+            if (best != null) {
+                return wrapBlocks(List.of(best));
+            }
+        }
+
+        int blockCount = (input.length + BLOCK_SIZE - 1) / BLOCK_SIZE;
+        List<byte[]> blocks = new ArrayList<>(blockCount);
+        for (int offset = 0; offset < input.length; offset += BLOCK_SIZE) {
+            int length = Math.min(BLOCK_SIZE, input.length - offset);
+            byte[] best = encodeBlock(input, offset, length, RANKS, geometry, false);
+            for (Model model : fitModels(input, offset, length, geometry)) {
+                byte[] candidate = encodeBlock(input, offset, length, model, geometry, false);
+                if (candidate.length < best.length) {
+                    best = candidate;
+                }
+            }
+            blocks.add(best);
+        }
+        return wrapBlocks(blocks);
+    }
+
+    static byte[] decompress(byte[] payload, int mapId, int originalSize) throws IOException {
+        SphereFixedGeometry.Geometry geometry;
+        try {
+            geometry = SphereFixedGeometry.geometry(mapId);
+        } catch (IllegalArgumentException exception) {
+            throw new IOException(exception.getMessage(), exception);
+        }
+        DataInputStream input = new DataInputStream(new ByteArrayInputStream(payload));
+        int blockCount = readVarInt(input);
+        if (originalSize == 0) {
+            if (blockCount != 0 || input.available() != 0) {
+                throw new IOException("Invalid empty formula payload");
+            }
+            return new byte[0];
+        }
+        if (blockCount <= 0 || blockCount > originalSize) {
+            throw new IOException("Invalid formula block count");
+        }
+
+        byte[] output = new byte[originalSize];
+        int outputOffset = 0;
+        for (int block = 0; block < blockCount; block++) {
+            int length = readVarInt(input);
+            if (length <= 0 || length > originalSize - outputOffset) {
+                throw new IOException("Invalid formula block length");
+            }
+            int family = input.readUnsignedByte();
+            Model model = readModel(input, family, length);
+            int residualKind = input.readUnsignedByte();
+            if (residualKind != RESIDUAL_ZERO && residualKind != RESIDUAL_ARITHMETIC) {
+                throw new IOException("Unknown formula residual coding");
+            }
+            if (family == FAMILY_RANKS && residualKind == RESIDUAL_ZERO) {
+                throw new IOException("Rank fallback requires a residual stream");
+            }
+            int orbitInitial = -1;
+            if (family == FAMILY_ORBIT && residualKind == RESIDUAL_ZERO) {
+                orbitInitial = input.readUnsignedByte();
+            }
+            byte[] residual = null;
+            if (residualKind == RESIDUAL_ARITHMETIC) {
+                int residualLength = readVarInt(input);
+                if (residualLength <= 0 || residualLength > input.available()) {
+                    throw new IOException("Invalid formula residual length");
+                }
+                residual = input.readNBytes(residualLength);
+            }
+            decodeBlock(output, outputOffset, length, model, residualKind, residual,
+                    orbitInitial, geometry);
+            outputOffset += length;
+        }
+        if (outputOffset != originalSize || input.available() != 0) {
+            throw new IOException("Formula payload size does not match the restored output");
+        }
+        return output;
+    }
+
+    private static byte[] wrapBlocks(List<byte[]> blocks) {
+        try {
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            writeVarInt(bytes, blocks.size());
+            for (byte[] block : blocks) {
+                bytes.write(block);
+            }
+            return bytes.toByteArray();
+        } catch (IOException exception) {
+            throw new IllegalStateException("In-memory formula write failed", exception);
+        }
+    }
+
+    private static byte[] encodeBlock(
+            byte[] input,
+            int offset,
+            int length,
+            Model model,
+            SphereFixedGeometry.Geometry geometry,
+            boolean knownZero
+    ) {
+        Residual residual = knownZero
+                ? new Residual(new byte[0], true)
+                : encodeResidual(input, offset, length, model, geometry);
+        try {
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream(residual.bytes().length + 24);
+            DataOutputStream output = new DataOutputStream(bytes);
+            writeVarInt(bytes, length);
+            output.writeByte(model.family());
+            writeModel(output, model);
+            output.writeByte(residual.zero() ? RESIDUAL_ZERO : RESIDUAL_ARITHMETIC);
+            if (model.family() == FAMILY_ORBIT && residual.zero()) {
+                output.writeByte(Byte.toUnsignedInt(input[offset]));
+            }
+            if (!residual.zero()) {
+                writeVarInt(bytes, residual.bytes().length);
+                output.write(residual.bytes());
+            }
+            output.flush();
+            return bytes.toByteArray();
+        } catch (IOException exception) {
+            throw new IllegalStateException("In-memory formula block write failed", exception);
+        }
+    }
+
+    private static List<Model> fitModels(
+            byte[] input,
+            int offset,
+            int length,
+            SphereFixedGeometry.Geometry geometry
+    ) {
+        List<Model> models = new ArrayList<>();
+        int[] quaternion = HornRotation.fit(input, offset, length, geometry.coordinates());
+        if (quaternion != null) {
+            Model orbit = new Model(FAMILY_ORBIT, 0, 0, 0, quaternion, null);
+            if (orbitIsPromising(input, offset, length, orbit, geometry)) {
+                models.add(orbit);
+            }
+        }
+        models.addAll(fitLcg(input, offset, length, 8));
+        models.addAll(fitLcg(input, offset, length, 16));
+        models.addAll(fitPeriods(input, offset, length));
+        models.addAll(fitLinear(input, offset, length));
+        return models;
+    }
+
+    private static boolean orbitIsPromising(
+            byte[] input,
+            int offset,
+            int length,
+            Model model,
+            SphereFixedGeometry.Geometry geometry
+    ) {
+        int probeLength = Math.min(length, 1024);
+        int[][] orders = copyOrders(geometry.initialOrders());
+        FrequencyTable[] tables = createTables(SYMBOLS + 1, SYMBOLS);
+        double bits = 0.0;
+        int current = Byte.toUnsignedInt(input[offset]);
+        FrequencyTable initial = tables[INITIAL_CONTEXT];
+        bits += bitCost(initial, current);
+        initial.update(current);
+        for (int position = 1; position < probeLength; position++) {
+            int predicted = SphereFixedGeometry.nearest(
+                    model.quaternion(), current, geometry.coordinates());
+            int target = Byte.toUnsignedInt(input[offset + position]);
+            int rank = SphereRouteTransform.rankAndPromote(orders[predicted], target);
+            bits += bitCost(tables[predicted], rank);
+            tables[predicted].update(rank);
+            current = target;
+        }
+        return probeLength <= 1 || bits / (probeLength - 1) < 6.5;
+    }
+
+    private static List<Model> fitLcg(byte[] input, int offset, int length, int bits) {
+        int mask = (1 << bits) - 1;
+        int valueCount = bits == 8 ? length : length / 2;
+        if (valueCount < LCG_VERIFY_VALUES || (bits == 16 && (length & 1) != 0)) {
+            return List.of();
+        }
+        int first = value(input, offset, 0, bits);
+        int second = value(input, offset, 1, bits);
+        int verified = Math.min(valueCount, LCG_VERIFY_VALUES);
+        List<Model> result = new ArrayList<>(2);
+        for (int a = 0; a <= mask && result.size() < 2; a++) {
+            int b = (second - a * first) & mask;
+            int state = second;
+            boolean valid = true;
+            for (int index = 2; index < verified; index++) {
+                state = (a * state + b) & mask;
+                if (state != value(input, offset, index, bits)) {
+                    valid = false;
+                    break;
+                }
+            }
+            if (valid) {
+                result.add(new Model(bits == 8 ? FAMILY_LCG8 : FAMILY_LCG16, a, b, first, null, null));
+            }
+        }
+        return result;
+    }
+
+    private static List<Model> fitPeriods(byte[] input, int offset, int length) {
+        int maximum = Math.min(MAXIMUM_PERIOD, length / 2);
+        if (maximum == 0) {
+            return List.of();
+        }
+        List<PeriodScore> best = new ArrayList<>(4);
+        for (int period = 1; period <= maximum; period++) {
+            int samples = Math.min(length - period, 1024);
+            double sumX = 0.0;
+            double sumY = 0.0;
+            double sumXX = 0.0;
+            double sumYY = 0.0;
+            double sumXY = 0.0;
+            int matches = 0;
+            for (int sample = 0; sample < samples; sample++) {
+                int position = samples == 1 ? 0 : (int) ((long) sample * (length - period - 1) / (samples - 1));
+                int x = Byte.toUnsignedInt(input[offset + position]);
+                int y = Byte.toUnsignedInt(input[offset + position + period]);
+                sumX += x;
+                sumY += y;
+                sumXX += (double) x * x;
+                sumYY += (double) y * y;
+                sumXY += (double) x * y;
+                if (x == y) {
+                    matches++;
+                }
+            }
+            double denominator = Math.sqrt(Math.max(0.0, samples * sumXX - sumX * sumX)
+                    * Math.max(0.0, samples * sumYY - sumY * sumY));
+            double correlation = denominator == 0.0 ? 0.0 : (samples * sumXY - sumX * sumY) / denominator;
+            double matchRate = (double) matches / samples;
+            if (correlation < 0.15 && matchRate < 0.25) {
+                continue;
+            }
+            PeriodScore score = new PeriodScore(period, correlation, matchRate);
+            best.add(score);
+            best.sort((left, right) -> {
+                int comparison = Double.compare(right.score(), left.score());
+                return comparison != 0 ? comparison : Integer.compare(left.period(), right.period());
+            });
+            if (best.size() > 3) {
+                best.remove(best.size() - 1);
+            }
+        }
+
+        List<Model> models = new ArrayList<>(best.size());
+        int[] counts = new int[SYMBOLS];
+        for (PeriodScore score : best) {
+            int period = score.period();
+            byte[] template = new byte[period];
+            for (int phase = 0; phase < period; phase++) {
+                Arrays.fill(counts, 0);
+                for (int position = phase; position < length; position += period) {
+                    counts[Byte.toUnsignedInt(input[offset + position])]++;
+                }
+                int mode = 0;
+                for (int value = 1; value < SYMBOLS; value++) {
+                    if (counts[value] > counts[mode]) {
+                        mode = value;
+                    }
+                }
+                template[phase] = (byte) mode;
+            }
+            models.add(new Model(FAMILY_PERIOD, 0, 0, 0, null, template));
+        }
+        return models;
+    }
+
+    private static List<Model> fitLinear(byte[] input, int offset, int length) {
+        if (length < 24) {
+            return List.of();
+        }
+        int samples = Math.min(length - 1, 4096);
+        int[] previous = new int[samples];
+        int[] next = new int[samples];
+        int[] pairHistogram = new int[SYMBOLS * SYMBOLS];
+        for (int sample = 0; sample < samples; sample++) {
+            int position = samples == 1 ? 1 : 1 + (int) ((long) sample * (length - 2) / (samples - 1));
+            previous[sample] = Byte.toUnsignedInt(input[offset + position - 1]);
+            next[sample] = Byte.toUnsignedInt(input[offset + position]);
+            pairHistogram[(previous[sample] << 8) | next[sample]]++;
+        }
+        int uniquePairs = 0;
+        for (int count : pairHistogram) {
+            if (count != 0) {
+                uniquePairs++;
+            }
+        }
+        int[] pairX = new int[uniquePairs];
+        int[] pairY = new int[uniquePairs];
+        int[] pairCount = new int[uniquePairs];
+        int pairIndex = 0;
+        for (int pair = 0; pair < pairHistogram.length; pair++) {
+            if (pairHistogram[pair] != 0) {
+                pairX[pairIndex] = pair >>> 8;
+                pairY[pairIndex] = pair & 0xFF;
+                pairCount[pairIndex] = pairHistogram[pair];
+                pairIndex++;
+            }
+        }
+
+        List<LinearScore> best = new ArrayList<>(5);
+        int[] offsets = new int[SYMBOLS];
+        for (int a = 0; a < SYMBOLS; a++) {
+            Arrays.fill(offsets, 0);
+            int bestB = 0;
+            for (int pair = 0; pair < uniquePairs; pair++) {
+                int b = (pairY[pair] - a * pairX[pair]) & 0xFF;
+                offsets[b] += pairCount[pair];
+                if (offsets[b] > offsets[bestB]) {
+                    bestB = b;
+                }
+            }
+            best.add(new LinearScore(a, bestB, offsets[bestB]));
+            best.sort((left, right) -> {
+                int comparison = Integer.compare(right.zeros(), left.zeros());
+                if (comparison != 0) {
+                    return comparison;
+                }
+                comparison = Integer.compare(left.a(), right.a());
+                return comparison != 0 ? comparison : Integer.compare(left.b(), right.b());
+            });
+            if (best.size() > 4) {
+                best.remove(best.size() - 1);
+            }
+        }
+        List<Model> models = new ArrayList<>(best.size());
+        for (LinearScore score : best) {
+            models.add(new Model(FAMILY_LINEAR, score.a(), score.b(),
+                    Byte.toUnsignedInt(input[offset]), null, null));
+        }
+        return models;
+    }
+
+    private static Residual encodeResidual(
+            byte[] input,
+            int offset,
+            int length,
+            Model model,
+            SphereFixedGeometry.Geometry geometry
+    ) {
+        ArithmeticEncoder encoder = new ArithmeticEncoder();
+        boolean zero = model.family() != FAMILY_RANKS;
+        switch (model.family()) {
+            case FAMILY_RANKS -> {
+                int[][] orders = copyOrders(geometry.initialOrders());
+                FrequencyTable[] tables = createTables(SYMBOLS + 1, SYMBOLS);
+                int current = -1;
+                for (int position = 0; position < length; position++) {
+                    int target = Byte.toUnsignedInt(input[offset + position]);
+                    int context = current < 0 ? INITIAL_CONTEXT : current;
+                    int rank = current < 0
+                            ? target
+                            : SphereRouteTransform.rankAndPromote(orders[current], target);
+                    encoder.encode(tables[context], rank);
+                    current = target;
+                }
+            }
+            case FAMILY_ORBIT -> {
+                int[][] orders = copyOrders(geometry.initialOrders());
+                FrequencyTable[] tables = createTables(SYMBOLS + 1, SYMBOLS);
+                int current = Byte.toUnsignedInt(input[offset]);
+                encoder.encode(tables[INITIAL_CONTEXT], current);
+                for (int position = 1; position < length; position++) {
+                    int predicted = SphereFixedGeometry.nearest(
+                            model.quaternion(), current, geometry.coordinates());
+                    int target = Byte.toUnsignedInt(input[offset + position]);
+                    int rank = SphereRouteTransform.rankAndPromote(orders[predicted], target);
+                    encoder.encode(tables[predicted], rank);
+                    zero &= rank == 0;
+                    current = target;
+                }
+            }
+            case FAMILY_LCG8 -> {
+                FrequencyTable[] tables = createTables(SYMBOLS, SYMBOLS);
+                int state = model.seed();
+                for (int position = 1; position < length; position++) {
+                    int predicted = (model.a() * state + model.b()) & 0xFF;
+                    int actual = Byte.toUnsignedInt(input[offset + position]);
+                    int residual = (actual - predicted) & 0xFF;
+                    encoder.encode(tables[predicted], residual);
+                    zero &= residual == 0;
+                    state = actual;
+                }
+            }
+            case FAMILY_LCG16 -> {
+                requireEvenLcgBlock(length);
+                FrequencyTable[] highTables = createTables(SYMBOLS, SYMBOLS);
+                FrequencyTable[] lowTables = createTables(SYMBOLS, SYMBOLS);
+                int state = model.seed();
+                for (int position = 2; position < length; position += 2) {
+                    int predicted = (model.a() * state + model.b()) & 0xFFFF;
+                    int actual = value(input, offset, position / 2, 16);
+                    int residual = (actual - predicted) & 0xFFFF;
+                    int high = residual >>> 8;
+                    int low = residual & 0xFF;
+                    encoder.encode(highTables[predicted >>> 8], high);
+                    encoder.encode(lowTables[predicted & 0xFF], low);
+                    zero &= residual == 0;
+                    state = actual;
+                }
+            }
+            case FAMILY_PERIOD -> {
+                FrequencyTable[] tables = createTables(SYMBOLS, SYMBOLS);
+                byte[] template = model.template();
+                for (int position = 0; position < length; position++) {
+                    int predicted = Byte.toUnsignedInt(template[position % template.length]);
+                    int actual = Byte.toUnsignedInt(input[offset + position]);
+                    int residual = (actual - predicted) & 0xFF;
+                    encoder.encode(tables[predicted], residual);
+                    zero &= residual == 0;
+                }
+            }
+            case FAMILY_LINEAR -> {
+                FrequencyTable[] tables = createTables(SYMBOLS, SYMBOLS);
+                int previous = model.seed();
+                for (int position = 1; position < length; position++) {
+                    int predicted = (model.a() * previous + model.b()) & 0xFF;
+                    int actual = Byte.toUnsignedInt(input[offset + position]);
+                    int residual = (actual - predicted) & 0xFF;
+                    encoder.encode(tables[predicted], residual);
+                    zero &= residual == 0;
+                    previous = actual;
+                }
+            }
+            default -> throw new IllegalStateException("Unknown formula family");
+        }
+        return new Residual(zero ? new byte[0] : encoder.finish(), zero);
+    }
+
+    private static boolean zeroResidual(
+            byte[] input,
+            int offset,
+            int length,
+            Model model,
+            SphereFixedGeometry.Geometry geometry
+    ) {
+        switch (model.family()) {
+            case FAMILY_ORBIT -> {
+                int current = Byte.toUnsignedInt(input[offset]);
+                for (int position = 1; position < length; position++) {
+                    int predicted = SphereFixedGeometry.nearest(
+                            model.quaternion(), current, geometry.coordinates());
+                    int actual = Byte.toUnsignedInt(input[offset + position]);
+                    if (predicted != actual) {
+                        return false;
+                    }
+                    current = actual;
+                }
+                return true;
+            }
+            case FAMILY_LCG8 -> {
+                int state = model.seed();
+                for (int position = 1; position < length; position++) {
+                    state = (model.a() * state + model.b()) & 0xFF;
+                    if (state != Byte.toUnsignedInt(input[offset + position])) {
+                        return false;
+                    }
+                }
+                return true;
+            }
+            case FAMILY_LCG16 -> {
+                requireEvenLcgBlock(length);
+                int state = model.seed();
+                for (int position = 2; position < length; position += 2) {
+                    state = (model.a() * state + model.b()) & 0xFFFF;
+                    if (state != value(input, offset, position / 2, 16)) {
+                        return false;
+                    }
+                }
+                return true;
+            }
+            case FAMILY_PERIOD -> {
+                byte[] template = model.template();
+                for (int position = 0; position < length; position++) {
+                    if (input[offset + position] != template[position % template.length]) {
+                        return false;
+                    }
+                }
+                return true;
+            }
+            case FAMILY_LINEAR -> {
+                int previous = model.seed();
+                for (int position = 1; position < length; position++) {
+                    previous = (model.a() * previous + model.b()) & 0xFF;
+                    if (previous != Byte.toUnsignedInt(input[offset + position])) {
+                        return false;
+                    }
+                }
+                return true;
+            }
+            default -> {
+                return false;
+            }
+        }
+    }
+
+    private static void decodeBlock(
+            byte[] output,
+            int offset,
+            int length,
+            Model model,
+            int residualKind,
+            byte[] residual,
+            int orbitInitial,
+            SphereFixedGeometry.Geometry geometry
+    ) throws IOException {
+        boolean zero = residualKind == RESIDUAL_ZERO;
+        switch (model.family()) {
+            case FAMILY_RANKS -> decodeRanks(output, offset, length, residual, geometry);
+            case FAMILY_ORBIT -> decodeOrbit(output, offset, length, model, residual, zero,
+                    orbitInitial, geometry);
+            case FAMILY_LCG8 -> decodeLcg8(output, offset, length, model, residual, zero);
+            case FAMILY_LCG16 -> decodeLcg16(output, offset, length, model, residual, zero);
+            case FAMILY_PERIOD -> decodePeriod(output, offset, length, model, residual, zero);
+            case FAMILY_LINEAR -> decodeLinear(output, offset, length, model, residual, zero);
+            default -> throw new IOException("Unknown formula family");
+        }
+    }
+
+    private static void decodeRanks(
+            byte[] output,
+            int offset,
+            int length,
+            byte[] residual,
+            SphereFixedGeometry.Geometry geometry
+    ) {
+        ArithmeticDecoder decoder = new ArithmeticDecoder(residual);
+        int[][] orders = copyOrders(geometry.initialOrders());
+        FrequencyTable[] tables = createTables(SYMBOLS + 1, SYMBOLS);
+        int current = -1;
+        for (int position = 0; position < length; position++) {
+            int context = current < 0 ? INITIAL_CONTEXT : current;
+            int rank = decoder.decode(tables[context]);
+            int target;
+            if (current < 0) {
+                target = rank;
+            } else {
+                target = orders[current][rank];
+                SphereRouteTransform.promote(orders[current], rank);
+            }
+            output[offset + position] = (byte) target;
+            current = target;
+        }
+    }
+
+    private static void decodeOrbit(
+            byte[] output,
+            int offset,
+            int length,
+            Model model,
+            byte[] residual,
+            boolean zero,
+            int orbitInitial,
+            SphereFixedGeometry.Geometry geometry
+    ) {
+        int current;
+        ArithmeticDecoder decoder = null;
+        int[][] orders = null;
+        FrequencyTable[] tables = null;
+        if (zero) {
+            current = orbitInitial;
+        } else {
+            decoder = new ArithmeticDecoder(residual);
+            orders = copyOrders(geometry.initialOrders());
+            tables = createTables(SYMBOLS + 1, SYMBOLS);
+            current = decoder.decode(tables[INITIAL_CONTEXT]);
+        }
+        output[offset] = (byte) current;
+        for (int position = 1; position < length; position++) {
+            int predicted = SphereFixedGeometry.nearest(
+                    model.quaternion(), current, geometry.coordinates());
+            if (zero) {
+                current = predicted;
+            } else {
+                int rank = decoder.decode(tables[predicted]);
+                current = orders[predicted][rank];
+                SphereRouteTransform.promote(orders[predicted], rank);
+            }
+            output[offset + position] = (byte) current;
+        }
+    }
+
+    private static void decodeLcg8(
+            byte[] output,
+            int offset,
+            int length,
+            Model model,
+            byte[] residual,
+            boolean zero
+    ) {
+        ArithmeticDecoder decoder = zero ? null : new ArithmeticDecoder(residual);
+        FrequencyTable[] tables = zero ? null : createTables(SYMBOLS, SYMBOLS);
+        int state = model.seed();
+        output[offset] = (byte) state;
+        for (int position = 1; position < length; position++) {
+            int predicted = (model.a() * state + model.b()) & 0xFF;
+            int correction = zero ? 0 : decoder.decode(tables[predicted]);
+            state = (predicted + correction) & 0xFF;
+            output[offset + position] = (byte) state;
+        }
+    }
+
+    private static void decodeLcg16(
+            byte[] output,
+            int offset,
+            int length,
+            Model model,
+            byte[] residual,
+            boolean zero
+    ) throws IOException {
+        if ((length & 1) != 0 || length < 2) {
+            throw new IOException("LCG16 requires a non-empty even block");
+        }
+        ArithmeticDecoder decoder = zero ? null : new ArithmeticDecoder(residual);
+        FrequencyTable[] highTables = zero ? null : createTables(SYMBOLS, SYMBOLS);
+        FrequencyTable[] lowTables = zero ? null : createTables(SYMBOLS, SYMBOLS);
+        int state = model.seed();
+        output[offset] = (byte) (state >>> 8);
+        output[offset + 1] = (byte) state;
+        for (int position = 2; position < length; position += 2) {
+            int predicted = (model.a() * state + model.b()) & 0xFFFF;
+            int correction = 0;
+            if (!zero) {
+                int high = decoder.decode(highTables[predicted >>> 8]);
+                int low = decoder.decode(lowTables[predicted & 0xFF]);
+                correction = (high << 8) | low;
+            }
+            state = (predicted + correction) & 0xFFFF;
+            output[offset + position] = (byte) (state >>> 8);
+            output[offset + position + 1] = (byte) state;
+        }
+    }
+
+    private static void decodePeriod(
+            byte[] output,
+            int offset,
+            int length,
+            Model model,
+            byte[] residual,
+            boolean zero
+    ) {
+        ArithmeticDecoder decoder = zero ? null : new ArithmeticDecoder(residual);
+        FrequencyTable[] tables = zero ? null : createTables(SYMBOLS, SYMBOLS);
+        byte[] template = model.template();
+        for (int position = 0; position < length; position++) {
+            int predicted = Byte.toUnsignedInt(template[position % template.length]);
+            int correction = zero ? 0 : decoder.decode(tables[predicted]);
+            output[offset + position] = (byte) ((predicted + correction) & 0xFF);
+        }
+    }
+
+    private static void decodeLinear(
+            byte[] output,
+            int offset,
+            int length,
+            Model model,
+            byte[] residual,
+            boolean zero
+    ) {
+        ArithmeticDecoder decoder = zero ? null : new ArithmeticDecoder(residual);
+        FrequencyTable[] tables = zero ? null : createTables(SYMBOLS, SYMBOLS);
+        int previous = model.seed();
+        output[offset] = (byte) previous;
+        for (int position = 1; position < length; position++) {
+            int predicted = (model.a() * previous + model.b()) & 0xFF;
+            int correction = zero ? 0 : decoder.decode(tables[predicted]);
+            previous = (predicted + correction) & 0xFF;
+            output[offset + position] = (byte) previous;
+        }
+    }
+
+    private static Model readModel(DataInputStream input, int family, int length) throws IOException {
+        return switch (family) {
+            case FAMILY_RANKS -> RANKS;
+            case FAMILY_ORBIT -> {
+                int[] quaternion = new int[4];
+                for (int index = 0; index < 4; index++) {
+                    quaternion[index] = input.readShort();
+                }
+                yield new Model(family, 0, 0, 0, quaternion, null);
+            }
+            case FAMILY_LCG8 -> new Model(family, input.readUnsignedByte(), input.readUnsignedByte(),
+                    input.readUnsignedByte(), null, null);
+            case FAMILY_LCG16 -> new Model(family, input.readUnsignedShort(), input.readUnsignedShort(),
+                    input.readUnsignedShort(), null, null);
+            case FAMILY_PERIOD -> {
+                int period = readVarInt(input);
+                if (period <= 0 || period > length) {
+                    throw new IOException("Invalid formula period");
+                }
+                byte[] template = input.readNBytes(period);
+                if (template.length != period) {
+                    throw new EOFException("Truncated period template");
+                }
+                yield new Model(family, 0, 0, 0, null, template);
+            }
+            case FAMILY_LINEAR -> new Model(family, input.readUnsignedByte(), input.readUnsignedByte(),
+                    input.readUnsignedByte(), null, null);
+            default -> throw new IOException("Unknown formula family: " + family);
+        };
+    }
+
+    private static void writeModel(DataOutputStream output, Model model) throws IOException {
+        switch (model.family()) {
+            case FAMILY_RANKS -> {
+            }
+            case FAMILY_ORBIT -> {
+                for (int component : model.quaternion()) {
+                    output.writeShort(component);
+                }
+            }
+            case FAMILY_LCG8 -> {
+                output.writeByte(model.a());
+                output.writeByte(model.b());
+                output.writeByte(model.seed());
+            }
+            case FAMILY_LCG16 -> {
+                output.writeShort(model.a());
+                output.writeShort(model.b());
+                output.writeShort(model.seed());
+            }
+            case FAMILY_PERIOD -> {
+                writeVarInt(output, model.template().length);
+                output.write(model.template());
+            }
+            case FAMILY_LINEAR -> {
+                output.writeByte(model.a());
+                output.writeByte(model.b());
+                output.writeByte(model.seed());
+            }
+            default -> throw new IllegalStateException("Unknown formula family");
+        }
+    }
+
+    private static int value(byte[] input, int offset, int index, int bits) {
+        if (bits == 8) {
+            return Byte.toUnsignedInt(input[offset + index]);
+        }
+        int position = offset + index * 2;
+        return (Byte.toUnsignedInt(input[position]) << 8) | Byte.toUnsignedInt(input[position + 1]);
+    }
+
+    private static void requireEvenLcgBlock(int length) {
+        if ((length & 1) != 0) {
+            throw new IllegalArgumentException("LCG16 requires an even block");
+        }
+    }
+
+    private static FrequencyTable[] createTables(int contexts, int symbols) {
+        FrequencyTable[] tables = new FrequencyTable[contexts];
+        Arrays.setAll(tables, ignored -> new FrequencyTable(symbols));
+        return tables;
+    }
+
+    private static int[][] copyOrders(int[][] source) {
+        int[][] copy = new int[source.length][];
+        for (int index = 0; index < source.length; index++) {
+            copy[index] = source[index].clone();
+        }
+        return copy;
+    }
+
+    private static double bitCost(FrequencyTable frequencies, int symbol) {
+        return -Math.log((double) frequencies.frequency(symbol) / frequencies.total()) / LOG_2;
+    }
+
+    private static void writeVarInt(ByteArrayOutputStream output, int value) {
+        if (value < 0) {
+            throw new IllegalArgumentException("Negative varint");
+        }
+        int remaining = value;
+        while ((remaining & ~0x7F) != 0) {
+            output.write((remaining & 0x7F) | 0x80);
+            remaining >>>= 7;
+        }
+        output.write(remaining);
+    }
+
+    private static void writeVarInt(DataOutputStream output, int value) throws IOException {
+        if (value < 0) {
+            throw new IllegalArgumentException("Negative varint");
+        }
+        int remaining = value;
+        while ((remaining & ~0x7F) != 0) {
+            output.writeByte((remaining & 0x7F) | 0x80);
+            remaining >>>= 7;
+        }
+        output.writeByte(remaining);
+    }
+
+    private static int readVarInt(DataInputStream input) throws IOException {
+        long value = 0;
+        for (int index = 0; index < 5; index++) {
+            int next = input.readUnsignedByte();
+            value |= (long) (next & 0x7F) << (index * 7);
+            if ((next & 0x80) == 0) {
+                if (value > Integer.MAX_VALUE) {
+                    throw new IOException("Oversized formula varint");
+                }
+                return (int) value;
+            }
+        }
+        throw new IOException("Oversized formula varint");
+    }
+
+    private record Model(
+            int family,
+            int a,
+            int b,
+            int seed,
+            int[] quaternion,
+            byte[] template
+    ) {
+        private Model {
+            quaternion = quaternion == null ? null : quaternion.clone();
+            template = template == null ? null : template.clone();
+        }
+
+        @Override
+        public int[] quaternion() {
+            return quaternion;
+        }
+
+        @Override
+        public byte[] template() {
+            return template;
+        }
+    }
+
+    private record Residual(byte[] bytes, boolean zero) {
+    }
+
+    private record PeriodScore(int period, double correlation, double matchRate) {
+        private double score() {
+            return correlation + matchRate;
+        }
+    }
+
+    private record LinearScore(int a, int b, int zeros) {
+    }
+}

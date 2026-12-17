@@ -81,11 +81,29 @@ class SphereFormulaCodecTest {
         assertArrayEquals(formula, SphereFormulaCodec.compress(input, 0));
         assertArrayEquals(input, SphereFormulaCodec.decompress(formula, 0, input.length));
         assertArrayEquals(input, SphereFormulaCodec.decompress(formula, 0, input.length));
-        assertEquals(6, Byte.toUnsignedInt(formula[4]),
-                "one 64 KiB block must select the shared-prior orbit family");
+        assertEquals(7, Byte.toUnsignedInt(formula[4]),
+                "one 64 KiB block must select the global-rank orbit family");
         assertTrue(formula.length < context.length * 4 / 5,
                 "formula=" + formula.length + ", context=" + context.length);
         assertTrue(meanOrbitRank(input, 0) < 64.0);
+    }
+
+    @Test
+    void wholeFileGlobalOrbitAvoidsModelRestartAcrossBlockBoundary() throws Exception {
+        int[] quaternion = quantizedQuaternion(0.113, 0.371, 0.922, 1.0);
+        byte[] input = orbit(131_072, 0, quaternion, 0.03, new Random(96));
+
+        byte[] formula = SparCodec.compress(input, SparCodec.Mode.SPHERE_FORMULA);
+        byte[] deflate = SparCodec.compress(input, SparCodec.Mode.DEFLATE);
+        byte[] auto = SparCodec.compress(input, SparCodec.Mode.AUTO);
+
+        assertEquals(Codec.SPHERE_FORMULA, SparCodec.inspect(formula).codec());
+        assertEquals(1, Byte.toUnsignedInt(formula[SparCodec.HEADER_SIZE]),
+                "global orbit must use one whole-file block");
+        assertTrue(formula.length < deflate.length,
+                "formula=" + formula.length + ", deflate=" + deflate.length);
+        assertEquals(Codec.SPHERE_FORMULA, SparCodec.inspect(auto).codec());
+        assertArrayEquals(input, SparCodec.decompress(auto));
     }
 
     @Test

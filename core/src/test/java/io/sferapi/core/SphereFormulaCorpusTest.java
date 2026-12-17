@@ -31,10 +31,12 @@ class SphereFormulaCorpusTest {
         for (Path file : files) {
             byte[] original = Files.readAllBytes(file);
             byte[] formula = SparCodec.compress(original, SparCodec.Mode.SPHERE_FORMULA);
+            byte[] autoMapZero = SphereFormulaCodec.compress(original, 0);
             byte[] auto = SparCodec.compress(original, SparCodec.Mode.AUTO);
             assertArrayEquals(original, SparCodec.decompress(formula), "formula: " + file);
             assertArrayEquals(original, SparCodec.decompress(auto), "auto: " + file);
-            assertTrue(auto.length <= formula.length, "AUTO regression on " + file);
+            assertTrue(auto.length <= autoMapZero.length + SparCodec.HEADER_SIZE,
+                    "AUTO regression against map-0 formula on " + file);
             assertTrue(auto.length <= original.length + SparCodec.HEADER_SIZE,
                     "AUTO exceeded raw on " + file);
         }

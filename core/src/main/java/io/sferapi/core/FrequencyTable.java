@@ -11,10 +11,15 @@ final class FrequencyTable {
     private final boolean adaptive;
     private final int[] frequencies;
     private final int[] tree;
+    private final int increment;
     private int total;
 
     FrequencyTable(int symbols) {
         this(symbols, true);
+    }
+
+    FrequencyTable(int symbols, int increment) {
+        this(symbols, true, increment);
     }
 
     FrequencyTable(FrequencyTable source) {
@@ -22,12 +27,21 @@ final class FrequencyTable {
         this.adaptive = source.adaptive;
         this.frequencies = source.frequencies.clone();
         this.tree = source.tree.clone();
+        this.increment = source.increment;
         this.total = source.total;
     }
 
     FrequencyTable(int symbols, boolean adaptive) {
+        this(symbols, adaptive, INCREMENT);
+    }
+
+    private FrequencyTable(int symbols, boolean adaptive, int increment) {
+        if (increment <= 0 || increment > MAXIMUM_TOTAL) {
+            throw new IllegalArgumentException("Invalid frequency increment");
+        }
         this.symbols = symbols;
         this.adaptive = adaptive;
+        this.increment = increment;
         this.frequencies = new int[symbols];
         this.tree = new int[symbols + 1];
         Arrays.fill(frequencies, 1);
@@ -67,13 +81,13 @@ final class FrequencyTable {
         if (!adaptive) {
             return;
         }
-        if (total + INCREMENT > MAXIMUM_TOTAL) {
+        if (total + increment > MAXIMUM_TOTAL) {
             rescale();
         }
-        frequencies[symbol] += INCREMENT;
-        total += INCREMENT;
+        frequencies[symbol] += increment;
+        total += increment;
         for (int index = symbol + 1; index <= symbols; index += index & -index) {
-            tree[index] += INCREMENT;
+            tree[index] += increment;
         }
     }
 

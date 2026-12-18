@@ -1,0 +1,38 @@
+file,block,offset,length,family_id,family,residual_kind,residual,parameters,parameter_bytes,residual_bytes,total_bytes,selected
+"bmp-excerpt.bin",0,0,4096,11,"ar2",1,"arithmetic","a1=1410; a2=931; b=1931148; seeds=66,77",10,3285,3301,true
+"bmp-excerpt.bin",0,0,4096,4,"period",1,"arithmetic","p=3",4,3337,3347,false
+"bmp-excerpt.bin",0,0,4096,5,"linear",3,"contextual","a=0; b=166; seed=66",3,3422,3431,false
+"bmp-excerpt.bin",0,0,4096,5,"linear",3,"contextual","a=1; b=234; seed=66",3,3520,3529,false
+"bmp-excerpt.bin",0,0,4096,5,"linear",1,"arithmetic","a=255; b=4; seed=66",3,3604,3613,false
+"bmp-excerpt.bin",0,0,4096,5,"linear",1,"arithmetic","a=3; b=0; seed=66",3,3604,3613,false
+"bmp-excerpt.bin",0,0,4096,11,"ar2",3,"contextual","a1=3023; a2=-16384; b=4089787; seeds=66,77",10,3599,3615,false
+"bmp-excerpt.bin",0,0,4096,0,"ranks",1,"arithmetic","—",0,3902,3908,false
+"pi-helix-independent.bin",0,0,512,13,"pi-helix",0,"zero","prefix=4096; helix=4x4; path=independent; I0=11; steps=1,1,1; correctionBytes=1",11,0,15,true
+"pi-helix-independent.bin",0,0,512,0,"ranks",1,"arithmetic","—",0,515,521,false
+"pi-helix-independent.bin",0,0,512,5,"linear",1,"arithmetic","a=125; b=98; seed=48",3,514,523,false
+"pi-helix-independent.bin",0,0,512,5,"linear",1,"arithmetic","a=3; b=222; seed=48",3,514,523,false
+"pi-helix-independent.bin",0,0,512,11,"ar2",1,"arithmetic","a1=-376; a2=-16384; b=4177920; seeds=48,141",10,513,529,false
+"pi-helix-independent.bin",0,0,512,5,"linear",1,"arithmetic","a=68; b=228; seed=48",3,521,530,false
+"pi-helix-independent.bin",0,0,512,5,"linear",1,"arithmetic","a=56; b=130; seed=48",3,525,534,false
+"pi-helix-independent.bin",0,0,512,11,"ar2",1,"arithmetic","a1=-170; a2=1011; b=1989930; seeds=48,141",10,531,547,false
+"pi-helix-linear.bin",0,0,128,13,"pi-helix",0,"zero","prefix=4096; helix=4x4; path=linear; I0=17; steps=53,0,0; correctionBytes=1",9,0,13,true
+"pi-helix-linear.bin",0,0,128,0,"ranks",1,"arithmetic","—",0,129,135,false
+"pi-helix-linear.bin",0,0,128,5,"linear",1,"arithmetic","a=11; b=125; seed=49",3,128,137,false
+"pi-helix-linear.bin",0,0,128,5,"linear",1,"arithmetic","a=140; b=198; seed=49",3,128,137,false
+"pi-helix-linear.bin",0,0,128,5,"linear",1,"arithmetic","a=255; b=125; seed=49",3,128,137,false
+"pi-helix-linear.bin",0,0,128,5,"linear",1,"arithmetic","a=75; b=61; seed=49",3,128,137,false
+"pi-helix-linear.bin",0,0,128,11,"ar2",1,"arithmetic","a1=-461; a2=-16384; b=4177920; seeds=49,152",10,127,142,false
+"pi-helix-linear.bin",0,0,128,11,"ar2",1,"arithmetic","a1=-200; a2=-943; b=2260848; seeds=49,152",10,129,145,false
+"pi-helix-linear.bin",0,0,128,4,"period",2,"flagged","p=48",49,101,155,false
+"pi-helix-linear.bin",0,0,128,4,"period",2,"flagged","p=24",25,126,156,false
+"pi-helix-linear.bin",0,0,128,4,"period",2,"flagged","p=51",52,102,159,false
+"text-excerpt.bin",0,0,88,5,"linear",1,"arithmetic","a=0; b=32; seed=65",3,64,71,true
+"text-excerpt.bin",0,0,88,5,"linear",1,"arithmetic","a=128; b=160; seed=65",3,70,77,false
+"text-excerpt.bin",0,0,88,5,"linear",1,"arithmetic","a=64; b=46; seed=65",3,74,81,false
+"text-excerpt.bin",0,0,88,4,"period",2,"flagged","p=7",8,73,85,false
+"text-excerpt.bin",0,0,88,5,"linear",2,"flagged","a=255; b=215; seed=65",3,81,88,false
+"text-excerpt.bin",0,0,88,4,"period",2,"flagged","p=24",25,63,92,false
+"text-excerpt.bin",0,0,88,11,"ar2",2,"flagged","a1=-2055; a2=-3227; b=2066037; seeds=65,32",10,78,92,false
+"text-excerpt.bin",0,0,88,0,"ranks",1,"arithmetic","—",0,89,93,false
+"text-excerpt.bin",0,0,88,4,"period",3,"contextual","p=31",32,58,94,false
+"text-excerpt.bin",0,0,88,11,"ar2",2,"flagged","a1=-2319; a2=-16384; b=3348308; seeds=65,32",10,83,97,false

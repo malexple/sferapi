@@ -24,6 +24,7 @@ final class SphereFormulaCodec {
     private static final int FAMILY_LINEAR = 5;
     private static final int FAMILY_ORBIT_SHARED = 6;
     private static final int FAMILY_ORBIT_GLOBAL = 7;
+    private static final int FAMILY_LAG = 8;
     private static final int RESIDUAL_ZERO = 0;
     private static final int RESIDUAL_ARITHMETIC = 1;
     private static final int RESIDUAL_FLAGGED = 2;
@@ -35,6 +36,13 @@ final class SphereFormulaCodec {
     private static final int LCG_VERIFY_VALUES = 26;
     private static final int GLOBAL_RANK_INCREMENT = 3;
     private static final int MAXIMUM_PERIOD = 1024;
+    private static final double PERIOD_REDUCTION_TOLERANCE = 0.02;
+    private static final double PERIOD_KEEP_ORIGINAL_MARGIN = 0.005;
+    private static final int MAXIMUM_LAG = 1 << 18;
+    private static final int LAG_WINDOW = 8;
+    private static final int LAG_HASH_BITS = 18;
+    private static final int LAG_SAMPLE_STEP = 17;
+    private static final int LAG_MINIMUM_BLOCK = 4096;
     private static final double LOG_2 = 0.6931471805599453;
     private static final Model RANKS = new Model(FAMILY_RANKS, 0, 0, 0, null, null);
 
@@ -61,7 +69,7 @@ final class SphereFormulaCodec {
                         best = candidate;
                     }
                 }
-                if (model.family() == FAMILY_ORBIT_GLOBAL) {
+                if (model.family() == FAMILY_ORBIT_GLOBAL || sharedCandidate(input, model)) {
                     byte[] candidate = encodeBlock(input, 0, input.length, model, geometry, zero);
                     if (wholeGlobal == null || candidate.length < wholeGlobal.length) {
                         wholeGlobal = candidate;
@@ -231,6 +239,7 @@ final class SphereFormulaCodec {
         models.addAll(fitLcg(input, offset, length, 8));
         models.addAll(fitLcg(input, offset, length, 16));
         models.addAll(fitPeriods(input, offset, length));
+        models.addAll(fitLags(input, offset, length));
         models.addAll(fitLinear(input, offset, length));
         return models;
     }
@@ -315,6 +324,8 @@ final class SphereFormulaCodec {
             return List.of();
         }
         List<PeriodScore> best = new ArrayList<>(4);
+        double[] scoreByPeriod = new double[maximum + 1];
+        Arrays.fill(scoreByPeriod, Double.NEGATIVE_INFINITY);
         for (int period = 1; period <= maximum; period++) {
             int samples = Math.min(length - period, 1024);
             double sumX = 0.0;
@@ -344,6 +355,7 @@ final class SphereFormulaCodec {
                 continue;
             }
             PeriodScore score = new PeriodScore(period, correlation, matchRate);
+            scoreByPeriod[period] = score.score();
             best.add(score);
             best.sort((left, right) -> {
                 int comparison = Double.compare(right.score(), left.score());
@@ -354,27 +366,57 @@ final class SphereFormulaCodec {
             }
         }
 
-        List<Model> models = new ArrayList<>(best.size());
-        int[] counts = new int[SYMBOLS];
+        List<Model> models = new ArrayList<>(best.size() * 2);
+        boolean[] chosen = new boolean[maximum + 1];
         for (PeriodScore score : best) {
-            int period = score.period();
-            byte[] template = new byte[period];
-            for (int phase = 0; phase < period; phase++) {
-                Arrays.fill(counts, 0);
-                for (int position = phase; position < length; position += period) {
-                    counts[Byte.toUnsignedInt(input[offset + position])]++;
-                }
-                int mode = 0;
-                for (int value = 1; value < SYMBOLS; value++) {
-                    if (counts[value] > counts[mode]) {
-                        mode = value;
-                    }
-                }
-                template[phase] = (byte) mode;
+            int reduced = reducePeriod(score.period(), scoreByPeriod);
+            addPeriodModel(input, offset, length, reduced, chosen, models);
+            if (reduced != score.period()
+                    && scoreByPeriod[reduced] < score.score() - PERIOD_KEEP_ORIGINAL_MARGIN) {
+                addPeriodModel(input, offset, length, score.period(), chosen, models);
             }
-            models.add(new Model(FAMILY_PERIOD, 0, 0, 0, null, template));
         }
         return models;
+    }
+
+    private static int reducePeriod(int period, double[] scores) {
+        double reference = scores[period];
+        for (int divisor = 1; divisor <= period / 2; divisor++) {
+            if (period % divisor == 0 && scores[divisor] >= reference - PERIOD_REDUCTION_TOLERANCE) {
+                return divisor;
+            }
+        }
+        return period;
+    }
+
+    private static void addPeriodModel(
+            byte[] input,
+            int offset,
+            int length,
+            int period,
+            boolean[] chosen,
+            List<Model> models
+    ) {
+        if (chosen[period]) {
+            return;
+        }
+        chosen[period] = true;
+        int[] counts = new int[SYMBOLS];
+        byte[] template = new byte[period];
+        for (int phase = 0; phase < period; phase++) {
+            Arrays.fill(counts, 0);
+            for (int position = phase; position < length; position += period) {
+                counts[Byte.toUnsignedInt(input[offset + position])]++;
+            }
+            int mode = 0;
+            for (int value = 1; value < SYMBOLS; value++) {
+                if (counts[value] > counts[mode]) {
+                    mode = value;
+                }
+            }
+            template[phase] = (byte) mode;
+        }
+        models.add(new Model(FAMILY_PERIOD, 0, 0, 0, null, template));
     }
 
     private static List<Model> fitLinear(byte[] input, int offset, int length) {
@@ -550,6 +592,16 @@ final class SphereFormulaCodec {
                     previous = actual;
                 }
             }
+            case FAMILY_LAG -> {
+                FrequencyTable[] tables = createTables(SYMBOLS, SYMBOLS);
+                for (int position = 0; position < length; position++) {
+                    int predicted = flaggedPrediction(model, input, offset, position, 0);
+                    int actual = Byte.toUnsignedInt(input[offset + position]);
+                    int residual = (actual - predicted) & 0xFF;
+                    encoder.encode(tables[predicted], residual);
+                    zero &= residual == 0;
+                }
+            }
             default -> throw new IllegalStateException("Unknown formula family");
         }
         return new Residual(zero ? new byte[0] : encoder.finish(), zero);
@@ -616,6 +668,15 @@ final class SphereFormulaCodec {
                 }
                 return true;
             }
+            case FAMILY_LAG -> {
+                for (int position = 0; position < length; position++) {
+                    if (flaggedPrediction(model, input, offset, position, 0)
+                            != Byte.toUnsignedInt(input[offset + position])) {
+                        return false;
+                    }
+                }
+                return true;
+            }
             default -> {
                 return false;
             }
@@ -649,6 +710,7 @@ final class SphereFormulaCodec {
             case FAMILY_LCG16 -> decodeLcg16(output, offset, length, model, residual, zero);
             case FAMILY_PERIOD -> decodePeriod(output, offset, length, model, residual, zero);
             case FAMILY_LINEAR -> decodeLinear(output, offset, length, model, residual, zero);
+            case FAMILY_LAG -> decodeLag(output, offset, length, model, residual, zero);
             default -> throw new IOException("Unknown formula family");
         }
     }
@@ -851,6 +913,13 @@ final class SphereFormulaCodec {
             }
             case FAMILY_LINEAR -> new Model(family, input.readUnsignedByte(), input.readUnsignedByte(),
                     input.readUnsignedByte(), null, null);
+            case FAMILY_LAG -> {
+                int lag = readVarInt(input);
+                if (lag <= 0 || lag > MAXIMUM_LAG) {
+                    throw new IOException("Invalid formula lag");
+                }
+                yield new Model(family, lag, 0, 0, null, null);
+            }
             default -> throw new IOException("Unknown formula family: " + family);
         };
     }
@@ -883,6 +952,7 @@ final class SphereFormulaCodec {
                 output.writeByte(model.b());
                 output.writeByte(model.seed());
             }
+            case FAMILY_LAG -> writeVarInt(output, model.a());
             default -> throw new IllegalStateException("Unknown formula family");
         }
     }
@@ -905,21 +975,140 @@ final class SphereFormulaCodec {
         }
     }
 
-    private static boolean isFlaggedFamily(int family) {
-        return family == FAMILY_LCG8 || family == FAMILY_PERIOD || family == FAMILY_LINEAR;
+    private static boolean startsAtZero(Model model) {
+        return model.family() == FAMILY_PERIOD || model.family() == FAMILY_LAG;
     }
 
-    private static int flaggedPrediction(Model model, int position, int previous) {
+    private static boolean sharedCandidate(byte[] input, Model model) {
+        if (model.family() != FAMILY_PERIOD && model.family() != FAMILY_LAG) {
+            return false;
+        }
+        long hits = 0;
+        for (int position = 0; position < input.length; position++) {
+            if (flaggedPrediction(model, input, 0, position, 0) == Byte.toUnsignedInt(input[position])) {
+                hits++;
+            }
+        }
+        return hits * 2L >= input.length;
+    }
+
+    private static void decodeLag(
+            byte[] output,
+            int offset,
+            int length,
+            Model model,
+            byte[] residual,
+            boolean zero
+    ) {
+        ArithmeticDecoder decoder = zero ? null : new ArithmeticDecoder(residual);
+        FrequencyTable[] tables = zero ? null : createTables(SYMBOLS, SYMBOLS);
+        for (int position = 0; position < length; position++) {
+            int predicted = flaggedPrediction(model, output, offset, position, 0);
+            int correction = zero ? 0 : decoder.decode(tables[predicted]);
+            output[offset + position] = (byte) ((predicted + correction) & 0xFF);
+        }
+    }
+
+    private static long lagWindow(byte[] data, int index) {
+        long value = 0;
+        for (int step = 0; step < LAG_WINDOW; step++) {
+            value = (value << 8) | (data[index + step] & 0xFFL);
+        }
+        return value;
+    }
+
+    private static boolean uniformWindow(long value) {
+        return value == (value & 0xFFL) * 0x0101010101010101L;
+    }
+
+    private static int lagHash(long value) {
+        return (int) ((value * 0x9E3779B97F4A7C15L) >>> (64 - LAG_HASH_BITS));
+    }
+
+    /** Finds the most common repeat distance above MAXIMUM_PERIOD (period models cover shorter ones). */
+    private static List<Model> fitLags(byte[] input, int offset, int length) {
+        if (length < LAG_MINIMUM_BLOCK) {
+            return List.of();
+        }
+        int start = Math.max(0, offset - MAXIMUM_LAG);
+        int end = offset + length - LAG_WINDOW;
+        int[] table = new int[1 << LAG_HASH_BITS];
+        java.util.HashMap<Integer, Integer> votes = new java.util.HashMap<>();
+        int samples = 0;
+        for (int position = start; position <= end; position++) {
+            int insert = position - MAXIMUM_PERIOD - 1;
+            if (insert >= start) {
+                long key = lagWindow(input, insert);
+                if (!uniformWindow(key)) {
+                    table[lagHash(key)] = insert + 1;
+                }
+            }
+            if (position >= offset && (position - offset) % LAG_SAMPLE_STEP == 0) {
+                long key = lagWindow(input, position);
+                if (uniformWindow(key)) {
+                    continue;
+                }
+                samples++;
+                int candidate = table[lagHash(key)] - 1;
+                if (candidate >= 0 && lagWindow(input, candidate) == key) {
+                    votes.merge(position - candidate, 1, Integer::sum);
+                }
+            }
+        }
+        if (samples < 16) {
+            return List.of();
+        }
+        int bestLag = 0;
+        int bestVotes = 0;
+        int secondLag = 0;
+        int secondVotes = 0;
+        for (java.util.Map.Entry<Integer, Integer> entry : votes.entrySet()) {
+            int lag = entry.getKey();
+            int count = entry.getValue();
+            if (count > bestVotes || (count == bestVotes && lag < bestLag)) {
+                secondLag = bestLag;
+                secondVotes = bestVotes;
+                bestLag = lag;
+                bestVotes = count;
+            } else if (count > secondVotes || (count == secondVotes && lag < secondLag)) {
+                secondLag = lag;
+                secondVotes = count;
+            }
+        }
+        List<Model> models = new ArrayList<>(2);
+        int threshold = Math.max(8, samples / 10);
+        if (bestVotes >= threshold) {
+            models.add(new Model(FAMILY_LAG, bestLag, 0, 0, null, null));
+        }
+        if (secondVotes >= threshold) {
+            models.add(new Model(FAMILY_LAG, secondLag, 0, 0, null, null));
+        }
+        return models;
+    }
+
+    private static boolean isFlaggedFamily(int family) {
+        return family == FAMILY_LCG8 || family == FAMILY_PERIOD || family == FAMILY_LINEAR
+                || family == FAMILY_LAG;
+    }
+
+    private static int flaggedPrediction(Model model, byte[] data, int offset, int position, int previous) {
         if (model.family() == FAMILY_PERIOD) {
             byte[] template = model.template();
             return Byte.toUnsignedInt(template[position % template.length]);
+        }
+        if (model.family() == FAMILY_LAG) {
+            int index = offset + position;
+            if (index >= model.a()) {
+                return Byte.toUnsignedInt(data[index - model.a()]);
+            }
+            return index > 0 ? Byte.toUnsignedInt(data[index - 1]) : 0;
         }
         return (model.a() * previous + model.b()) & 0xFF;
     }
 
     /** Hit/miss flag (context: last three outcomes) plus a shared table for non-zero corrections. */
     private static byte[] encodeFlagged(byte[] input, int offset, int length, Model model) {
-        boolean period = model.family() == FAMILY_PERIOD;
+        boolean period = startsAtZero(model);
         if (!period && model.seed() != Byte.toUnsignedInt(input[offset])) {
             return null;
         }
@@ -929,7 +1118,7 @@ final class SphereFormulaCodec {
         int history = 0;
         int previous = model.seed();
         for (int position = period ? 0 : 1; position < length; position++) {
-            int predicted = flaggedPrediction(model, position, previous);
+            int predicted = flaggedPrediction(model, input, offset, position, previous);
             int actual = Byte.toUnsignedInt(input[offset + position]);
             int residual = (actual - predicted) & 0xFF;
             int miss = residual == 0 ? 0 : 1;
@@ -950,7 +1139,7 @@ final class SphereFormulaCodec {
             Model model,
             byte[] residual
     ) {
-        boolean period = model.family() == FAMILY_PERIOD;
+        boolean period = startsAtZero(model);
         ArithmeticDecoder decoder = new ArithmeticDecoder(residual);
         FrequencyTable[] flags = createTables(FLAG_CONTEXTS, 2);
         FrequencyTable values = new FrequencyTable(SYMBOLS - 1);
@@ -960,7 +1149,7 @@ final class SphereFormulaCodec {
             output[offset] = (byte) previous;
         }
         for (int position = period ? 0 : 1; position < length; position++) {
-            int predicted = flaggedPrediction(model, position, previous);
+            int predicted = flaggedPrediction(model, output, offset, position, previous);
             int miss = decoder.decode(flags[history]);
             int correction = miss == 0 ? 0 : decoder.decode(values) + 1;
             int actual = (predicted + correction) & 0xFF;
@@ -1030,7 +1219,7 @@ final class SphereFormulaCodec {
     }
 
     private static byte[] encodeContextual(byte[] input, int offset, int length, Model model) {
-        boolean period = model.family() == FAMILY_PERIOD;
+        boolean period = startsAtZero(model);
         if (!period && model.seed() != Byte.toUnsignedInt(input[offset])) {
             return null;
         }
@@ -1038,7 +1227,7 @@ final class SphereFormulaCodec {
         ContextualState state = new ContextualState(model);
         int previous = model.seed();
         for (int position = period ? 0 : 1; position < length; position++) {
-            int predicted = flaggedPrediction(model, position, previous);
+            int predicted = flaggedPrediction(model, input, offset, position, previous);
             int actual = Byte.toUnsignedInt(input[offset + position]);
             int residual = (actual - predicted) & 0xFF;
             encoder.encode(state.flagTable(position), residual == 0 ? 0 : 1);
@@ -1058,7 +1247,7 @@ final class SphereFormulaCodec {
             Model model,
             byte[] residual
     ) {
-        boolean period = model.family() == FAMILY_PERIOD;
+        boolean period = startsAtZero(model);
         ArithmeticDecoder decoder = new ArithmeticDecoder(residual);
         ContextualState state = new ContextualState(model);
         int previous = model.seed();
@@ -1066,7 +1255,7 @@ final class SphereFormulaCodec {
             output[offset] = (byte) previous;
         }
         for (int position = period ? 0 : 1; position < length; position++) {
-            int predicted = flaggedPrediction(model, position, previous);
+            int predicted = flaggedPrediction(model, output, offset, position, previous);
             int miss = decoder.decode(state.flagTable(position));
             int correction = miss == 0 ? 0 : decoder.decode(state.valueTable()) + 1;
             int actual = (predicted + correction) & 0xFF;
@@ -1167,6 +1356,7 @@ final class SphereFormulaCodec {
             case FAMILY_LINEAR -> "linear";
             case FAMILY_ORBIT_SHARED -> "orbit-shared";
             case FAMILY_ORBIT_GLOBAL -> "orbit-global";
+            case FAMILY_LAG -> "lag";
             default -> "unknown-" + family;
         };
     }
@@ -1198,6 +1388,7 @@ final class SphereFormulaCodec {
             case FAMILY_LCG8, FAMILY_LCG16, FAMILY_LINEAR ->
                     "a=" + model.a() + "; b=" + model.b() + "; seed=" + model.seed();
             case FAMILY_PERIOD -> "p=" + model.template().length;
+            case FAMILY_LAG -> "lag=" + model.a();
             default -> "—";
         };
     }
@@ -1329,6 +1520,21 @@ final class SphereFormulaCodec {
                         outcomes[position] = 2;
                     }
                     previous = actual;
+                }
+            }
+            case FAMILY_LAG -> {
+                for (int position = 0; position < length; position++) {
+                    int predicted = flaggedPrediction(model, input, offset, position, 0);
+                    int residual = (Byte.toUnsignedInt(input[offset + position]) - predicted) & 0xFF;
+                    residuals[residual]++;
+                    observations++;
+                    if (residual == 0) {
+                        exact++;
+                        zeros++;
+                        outcomes[position] = 1;
+                    } else {
+                        outcomes[position] = 2;
+                    }
                 }
             }
             default -> throw new IllegalStateException("Unknown formula family");

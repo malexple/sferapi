@@ -1,6 +1,6 @@
 # SferaPi formula atlas
 
-Сформирован: 2026-12-18T04:02:32.983830599Z
+Сформирован: 2026-12-18T05:03:53.781377200Z
 
 Размеры включают параметры, остаток и 28-байтовый SPAR-контейнер. Hit — точное геометрическое/числовое предсказание; zero — нулевой MTF-ранг или нулевой остаток. H0(residual) — эмпирическая энтропия гистограммы, а не фактический размер арифметического потока.
 
@@ -23,8 +23,8 @@
 | Family | Residual | Parameters | Param B | Residual B | Total B | Selected |
 |---|---|---|---:|---:|---:|---|
 |linear|contextual|a=1; b=251; seed=66|3|60221|60232|yes|
-|period|flagged|p=24|25|61110|61143|no|
-|period|flagged|p=27|28|61110|61146|no|
+|period|flagged|p=1|2|61829|61839|no|
+|linear|contextual|a=171; b=25; seed=66|3|64082|64093|no|
 
 |1|65536|65536|linear|contextual|a=1; b=251; seed=110|3|56810|56821|4.26|4.26|—|7.4607|
 
@@ -34,7 +34,7 @@
 |---|---|---|---:|---:|---:|---|
 |linear|contextual|a=1; b=251; seed=110|3|56810|56821|yes|
 |period|flagged|p=3|4|56982|56994|no|
-|period|flagged|p=6|7|56982|56997|no|
+|linear|contextual|a=171; b=25; seed=110|3|59724|59735|no|
 
 |2|131072|65536|period|flagged|p=3|4|51496|51508|20.23|20.23|—|6.9660|
 
@@ -43,8 +43,8 @@
 | Family | Residual | Parameters | Param B | Residual B | Total B | Selected |
 |---|---|---|---:|---:|---:|---|
 |period|flagged|p=3|4|51496|51508|yes|
-|period|flagged|p=6|7|51496|51511|no|
-|period|flagged|p=27|28|51496|51532|no|
+|linear|arithmetic|a=11; b=28; seed=182|3|51561|51572|no|
+|linear|arithmetic|a=139; b=156; seed=182|3|51561|51572|no|
 
 |3|196608|65536|linear|arithmetic|a=11; b=28; seed=120|3|48641|48652|17.20|17.20|—|6.9612|
 
@@ -153,8 +153,8 @@
 | Family | Residual | Parameters | Param B | Residual B | Total B | Selected |
 |---|---|---|---:|---:|---:|---|
 |period|arithmetic|p=3|4|51025|51037|yes|
-|period|arithmetic|p=9|10|51025|51043|no|
-|period|arithmetic|p=12|13|51025|51046|no|
+|ranks|arithmetic|—|0|51635|51643|no|
+|linear|arithmetic|a=171; b=25; seed=66|3|52140|52151|no|
 
 |1|65536|65536|ranks|arithmetic|—|0|49206|49214|0.00|23.34|36.513|5.9276|
 
@@ -164,7 +164,7 @@
 |---|---|---|---:|---:|---:|---|
 |ranks|arithmetic|—|0|49206|49214|yes|
 |period|contextual|p=3|4|50333|50345|no|
-|period|contextual|p=6|7|50335|50350|no|
+|linear|arithmetic|a=171; b=25; seed=123|3|50459|50470|no|
 
 |2|131072|65536|ranks|arithmetic|—|0|40440|40448|0.00|31.92|26.939|5.2010|
 
@@ -203,8 +203,8 @@
 | Family | Residual | Parameters | Param B | Residual B | Total B | Selected |
 |---|---|---|---:|---:|---:|---|
 |period|arithmetic|p=3|4|48042|48054|yes|
-|period|arithmetic|p=6|7|48504|48519|no|
-|period|arithmetic|p=9|10|48660|48678|no|
+|linear|contextual|a=0; b=82; seed=142|3|50080|50091|no|
+|ranks|arithmetic|—|0|50389|50397|no|
 
 |images/scene.jpg|29860|0|1|29803|3|29763|linear|
 
@@ -316,7 +316,7 @@
 |linear|arithmetic|a=69; b=0; seed=0|3|6582|6591|no|
 |linear|arithmetic|a=210; b=0; seed=0|3|6760|6769|no|
 
-|mixed/mostly-zeros.bin|524288|0|8|2361|24|2252|linear, period|
+|mixed/mostly-zeros.bin|524288|0|1|2257|2|2219|period|
 
 ## mixed/mostly-zeros.bin
 
@@ -326,85 +326,15 @@
 
 | # | Offset | Bytes | Family | Residual | Parameters | Param B | Residual B | Total B | Hit % | Zero % | Mean rank | H0 B/byte |
 |---:|---:|---:|---|---|---|---:|---:|---:|---:|---:|---:|---:|
-|0|0|65536|linear|contextual|a=0; b=0; seed=0|3|263|273|99.69|99.69|—|0.0523|
+|0|0|524288|period|flagged|p=1|2|2219|2228|99.66|99.66|—|0.0587|
 
 Лучшие альтернативы блока 0 (полный CSV содержит всех кандидатов):
 
 | Family | Residual | Parameters | Param B | Residual B | Total B | Selected |
 |---|---|---|---:|---:|---:|---|
-|linear|contextual|a=0; b=0; seed=0|3|263|273|yes|
-|period|flagged|p=1|2|266|275|no|
-|period|flagged|p=4|5|266|278|no|
-
-|1|65536|65536|linear|contextual|a=0; b=0; seed=0|3|281|291|99.66|99.66|—|0.0562|
-
-Лучшие альтернативы блока 1 (полный CSV содержит всех кандидатов):
-
-| Family | Residual | Parameters | Param B | Residual B | Total B | Selected |
-|---|---|---|---:|---:|---:|---|
-|linear|contextual|a=0; b=0; seed=0|3|281|291|yes|
-|period|flagged|p=2|3|290|300|no|
-|period|flagged|p=3|4|290|301|no|
-
-|2|131072|65536|linear|contextual|a=208; b=0; seed=0|3|292|302|99.64|99.64|—|0.0586|
-
-Лучшие альтернативы блока 2 (полный CSV содержит всех кандидатов):
-
-| Family | Residual | Parameters | Param B | Residual B | Total B | Selected |
-|---|---|---|---:|---:|---:|---|
-|linear|contextual|a=208; b=0; seed=0|3|292|302|yes|
-|period|flagged|p=4|5|291|303|no|
-|period|flagged|p=5|6|291|304|no|
-
-|3|196608|65536|linear|contextual|a=0; b=0; seed=0|3|282|292|99.66|99.66|—|0.0563|
-
-Лучшие альтернативы блока 3 (полный CSV содержит всех кандидатов):
-
-| Family | Residual | Parameters | Param B | Residual B | Total B | Selected |
-|---|---|---|---:|---:|---:|---|
-|linear|contextual|a=0; b=0; seed=0|3|282|292|yes|
-|period|flagged|p=1|2|292|301|no|
-|period|flagged|p=2|3|292|302|no|
-
-|4|262144|65536|linear|contextual|a=0; b=0; seed=0|3|280|290|99.66|99.66|—|0.0560|
-
-Лучшие альтернативы блока 4 (полный CSV содержит всех кандидатов):
-
-| Family | Residual | Parameters | Param B | Residual B | Total B | Selected |
-|---|---|---|---:|---:|---:|---|
-|linear|contextual|a=0; b=0; seed=0|3|280|290|yes|
-|period|flagged|p=1|2|288|297|no|
-|period|flagged|p=4|5|288|300|no|
-
-|5|327680|65536|linear|contextual|a=0; b=0; seed=0|3|280|290|99.66|99.66|—|0.0559|
-
-Лучшие альтернативы блока 5 (полный CSV содержит всех кандидатов):
-
-| Family | Residual | Parameters | Param B | Residual B | Total B | Selected |
-|---|---|---|---:|---:|---:|---|
-|linear|contextual|a=0; b=0; seed=0|3|280|290|yes|
-|period|flagged|p=1|2|292|301|no|
-|period|flagged|p=3|4|292|303|no|
-
-|6|393216|65536|period|flagged|p=2|3|291|301|99.66|99.66|—|0.0562|
-
-Лучшие альтернативы блока 6 (полный CSV содержит всех кандидатов):
-
-| Family | Residual | Parameters | Param B | Residual B | Total B | Selected |
-|---|---|---|---:|---:|---:|---|
-|period|flagged|p=2|3|291|301|yes|
-|period|flagged|p=4|5|291|303|no|
-|linear|contextual|a=224; b=0; seed=0|3|294|304|no|
-
-|7|458752|65536|linear|contextual|a=0; b=0; seed=0|3|283|293|99.66|99.66|—|0.0561|
-
-Лучшие альтернативы блока 7 (полный CSV содержит всех кандидатов):
-
-| Family | Residual | Parameters | Param B | Residual B | Total B | Selected |
-|---|---|---|---:|---:|---:|---|
-|linear|contextual|a=0; b=0; seed=0|3|283|293|yes|
-|period|flagged|p=1|2|291|300|no|
-|period|flagged|p=3|4|291|302|no|
+|linear|contextual|a=0; b=0; seed=0|3|2208|2218|no|
+|period|flagged|p=1|2|2219|2228|yes|
+|linear|contextual|a=224; b=0; seed=0|3|2301|2311|no|
 
 |procedural/lcg16-1m.bin|1048576|0|1|40|6|0|lcg16|
 
@@ -423,10 +353,10 @@
 | Family | Residual | Parameters | Param B | Residual B | Total B | Selected |
 |---|---|---|---:|---:|---:|---|
 |lcg16|zero|a=20077; b=12345; seed=19795|6|0|11|yes|
-|period|flagged|p=1024|1026|460481|461515|no|
+|lag|flagged|lag=131072|3|131728|131739|no|
 |period|flagged|p=512|514|526670|527192|no|
 
-|procedural/period-noise.bin|262144|0|4|4370|1154|3159|period|
+|procedural/period-noise.bin|262144|0|1|3159|38|3085|period|
 
 ## procedural/period-noise.bin
 
@@ -436,45 +366,15 @@
 
 | # | Offset | Bytes | Family | Residual | Parameters | Param B | Residual B | Total B | Hit % | Zero % | Mean rank | H0 B/byte |
 |---:|---:|---:|---|---|---|---:|---:|---:|---:|---:|---:|---:|
-|0|0|65536|period|flagged|p=370|372|767|1146|99.01|99.01|—|0.0901|
+|0|0|262144|period|flagged|p=37|38|3085|3130|98.97|98.97|—|0.0929|
 
 Лучшие альтернативы блока 0 (полный CSV содержит всех кандидатов):
 
 | Family | Residual | Parameters | Param B | Residual B | Total B | Selected |
 |---|---|---|---:|---:|---:|---|
-|period|flagged|p=370|372|767|1146|yes|
-|period|flagged|p=666|668|767|1442|no|
-|period|flagged|p=740|742|767|1516|no|
-
-|1|65536|65536|period|flagged|p=444|446|760|1213|99.02|99.02|—|0.0893|
-
-Лучшие альтернативы блока 1 (полный CSV содержит всех кандидатов):
-
-| Family | Residual | Parameters | Param B | Residual B | Total B | Selected |
-|---|---|---|---:|---:|---:|---|
-|period|flagged|p=444|446|760|1213|yes|
-|period|flagged|p=518|520|760|1287|no|
-|orbit-global|arithmetic|q=[15957, 24655, -12081, -6475]; angle=121.009°; axis=[0.874,-0.428,-0.230]|8|1589|1604|no|
-
-|2|131072|65536|period|flagged|p=222|224|827|1058|98.91|98.91|—|0.0974|
-
-Лучшие альтернативы блока 2 (полный CSV содержит всех кандидатов):
-
-| Family | Residual | Parameters | Param B | Residual B | Total B | Selected |
-|---|---|---|---:|---:|---:|---|
-|period|flagged|p=222|224|827|1058|yes|
-|period|flagged|p=555|557|827|1391|no|
-|period|flagged|p=740|742|827|1576|no|
-
-|3|196608|65536|period|flagged|p=111|112|805|924|98.95|98.95|—|0.0947|
-
-Лучшие альтернативы блока 3 (полный CSV содержит всех кандидатов):
-
-| Family | Residual | Parameters | Param B | Residual B | Total B | Selected |
-|---|---|---|---:|---:|---:|---|
-|period|flagged|p=111|112|805|924|yes|
-|period|flagged|p=518|520|805|1332|no|
-|orbit-global|arithmetic|q=[16493, 24843, -12035, -6295]; angle=119.557°; axis=[0.877,-0.425,-0.222]|8|1617|1632|no|
+|period|flagged|p=37|38|3085|3130|yes|
+|period|flagged|p=222|224|3085|3316|no|
+|period|flagged|p=407|409|3085|3501|no|
 
 |procedural/random-256k.bin|262144|0|4|263648|12|263575|linear|
 
@@ -836,7 +736,7 @@
 |orbit|arithmetic|q=[17037, 25586, 9267, 6553]; angle=117.345°; axis=[0.914,0.331,0.234]|8|7100|7115|no|
 |orbit-shared|arithmetic|q=[17037, 25586, 9267, 6553]; angle=117.345°; axis=[0.914,0.331,0.234]|8|7182|7197|no|
 
-|structured/telemetry.sqlite|294912|0|5|154396|9|154319|linear, ranks|
+|structured/telemetry.sqlite|294912|0|5|153311|11|153232|linear, ranks, lag|
 
 ## structured/telemetry.sqlite
 
@@ -886,15 +786,15 @@
 |linear|arithmetic|a=171; b=0; seed=13|3|36814|36825|no|
 |linear|arithmetic|a=205; b=53; seed=13|3|36814|36825|no|
 
-|4|262144|32768|ranks|arithmetic|—|0|12414|12421|0.00|65.54|29.195|3.2565|
+|4|262144|32768|lag|contextual|lag=4096|2|11327|11336|38.81|38.81|—|4.2620|
 
 Лучшие альтернативы блока 4 (полный CSV содержит всех кандидатов):
 
 | Family | Residual | Parameters | Param B | Residual B | Total B | Selected |
 |---|---|---|---:|---:|---:|---|
-|ranks|arithmetic|—|0|12414|12421|yes|
+|lag|contextual|lag=4096|2|11327|11336|yes|
+|ranks|arithmetic|—|0|12414|12421|no|
 |linear|arithmetic|a=171; b=0; seed=10|3|15208|15218|no|
-|linear|arithmetic|a=205; b=53; seed=10|3|15208|15218|no|
 
 |text/natural-en.txt|757471|0|12|361838|21|361692|ranks, linear|
 
@@ -1504,5 +1404,5 @@
 |---|---|---|---:|---:|---:|---|
 |period|flagged|p=1|2|5320|5328|yes|
 |linear|contextual|a=0; b=0; seed=0|3|5319|5328|no|
-|period|flagged|p=2|3|5320|5329|no|
+|linear|contextual|a=128; b=0; seed=0|3|5442|5451|no|
 

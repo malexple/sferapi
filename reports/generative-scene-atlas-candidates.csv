@@ -1,0 +1,19 @@
+file,block,offset,length,family_id,family,residual_kind,residual,parameters,parameter_bytes,residual_bytes,total_bytes,selected
+"noise.bmp",0,0,388854,12,"scene",3,"contextual","indexBytes=48; size=480x270; seed=20261216; noiseSpan=141; objects=rectangle,ellipse,line",49,3206,3262,true
+"noise.bmp",0,0,388854,11,"ar2",1,"arithmetic","a1=5972; a2=1631; b=1071563; seeds=66,77",10,330614,330632,false
+"noise.bmp",0,0,388854,5,"linear",1,"arithmetic","a=11; b=28; seed=66",3,333866,333877,false
+"noise.bmp",0,0,388854,5,"linear",1,"arithmetic","a=139; b=156; seed=66",3,333866,333877,false
+"noise.bmp",0,0,388854,5,"linear",1,"arithmetic","a=220; b=183; seed=66",3,339056,339067,false
+"noise.bmp",0,0,388854,5,"linear",1,"arithmetic","a=92; b=55; seed=66",3,339056,339067,false
+"noise.bmp",0,0,388854,11,"ar2",1,"arithmetic","a1=13548; a2=-16384; b=2343399; seeds=66,77",10,342113,342131,false
+"noise.bmp",0,0,388854,4,"period",1,"arithmetic","p=3",4,344431,344443,false
+"noise.bmp",0,0,388854,0,"ranks",1,"arithmetic","—",0,346064,346072,false
+"scene.bmp",0,0,388854,12,"scene",3,"contextual","indexBytes=48; size=480x270; seed=20261215; noiseSpan=7; objects=rectangle,ellipse,line",49,3095,3151,true
+"scene.bmp",0,0,388854,0,"ranks",1,"arithmetic","—",0,260932,260940,false
+"scene.bmp",0,0,388854,11,"ar2",1,"arithmetic","a1=2705; a2=2586; b=1349097; seeds=66,77",10,282777,282795,false
+"scene.bmp",0,0,388854,4,"period",1,"arithmetic","p=3",4,288621,288633,false
+"scene.bmp",0,0,388854,5,"linear",1,"arithmetic","a=11; b=28; seed=66",3,290177,290188,false
+"scene.bmp",0,0,388854,5,"linear",1,"arithmetic","a=139; b=156; seed=66",3,290177,290188,false
+"scene.bmp",0,0,388854,11,"ar2",1,"arithmetic","a1=6413; a2=-16384; b=3207413; seeds=66,77",10,293609,293627,false
+"scene.bmp",0,0,388854,5,"linear",1,"arithmetic","a=220; b=183; seed=66",3,298877,298888,false
+"scene.bmp",0,0,388854,5,"linear",1,"arithmetic","a=92; b=55; seed=66",3,298877,298888,false

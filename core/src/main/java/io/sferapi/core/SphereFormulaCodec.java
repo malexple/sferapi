@@ -30,6 +30,7 @@ final class SphereFormulaCodec {
     // New archives use family 11 so that old payloads remain decodable.
     private static final int FAMILY_AR2_LEGACY = 10;
     private static final int FAMILY_AR2 = 11;
+    private static final int FAMILY_SCENE = 12;
     private static final int RESIDUAL_ZERO = 0;
     private static final int RESIDUAL_ARITHMETIC = 1;
     private static final int RESIDUAL_FLAGGED = 2;
@@ -258,6 +259,11 @@ final class SphereFormulaCodec {
                 models.add(new Model(FAMILY_AR2, ar2[0], ar2[2], Byte.toUnsignedInt(input[offset]),
                         null, null, ar2[1], Byte.toUnsignedInt(input[offset + 1])));
             }
+        }
+        SceneFormula.Candidate scene = SceneFormula.fit(input, offset, length);
+        if (scene != null) {
+            models.add(new Model(FAMILY_SCENE, 0, 0, 0, null, scene.packedIndex(),
+                    0, 0, scene.parameters(), scene.generated()));
         }
         return models;
     }
@@ -621,7 +627,7 @@ final class SphereFormulaCodec {
                     zero &= residual == 0;
                 }
             }
-            case FAMILY_LAG, FAMILY_SINE -> {
+            case FAMILY_LAG, FAMILY_SINE, FAMILY_SCENE -> {
                 FrequencyTable[] tables = createTables(SYMBOLS, SYMBOLS);
                 for (int position = 0; position < length; position++) {
                     int predicted = flaggedPrediction(model, input, offset, position, 0);
@@ -707,7 +713,7 @@ final class SphereFormulaCodec {
                 }
                 return true;
             }
-            case FAMILY_LAG, FAMILY_SINE -> {
+            case FAMILY_LAG, FAMILY_SINE, FAMILY_SCENE -> {
                 for (int position = 0; position < length; position++) {
                     if (flaggedPrediction(model, input, offset, position, 0)
                             != Byte.toUnsignedInt(input[offset + position])) {
@@ -750,7 +756,7 @@ final class SphereFormulaCodec {
             case FAMILY_PERIOD -> decodePeriod(output, offset, length, model, residual, zero);
             case FAMILY_LINEAR -> decodeLinear(output, offset, length, model, residual, zero);
             case FAMILY_AR2_LEGACY, FAMILY_AR2 -> decodeAr2(output, offset, length, model, residual, zero);
-            case FAMILY_LAG, FAMILY_SINE -> decodeLag(output, offset, length, model, residual, zero);
+            case FAMILY_LAG, FAMILY_SINE, FAMILY_SCENE -> decodeLag(output, offset, length, model, residual, zero);
             default -> throw new IOException("Unknown formula family");
         }
     }
@@ -976,6 +982,20 @@ final class SphereFormulaCodec {
                 int seed2 = input.readUnsignedByte();
                 yield new Model(family, a1, bias, seed, null, null, a2, seed2);
             }
+            case FAMILY_SCENE -> {
+                int indexLength = readVarInt(input);
+                if (indexLength <= 0 || indexLength > 64 || indexLength > input.available()) {
+                    throw new IOException("Invalid scene index length");
+                }
+                byte[] packedIndex = input.readNBytes(indexLength);
+                try {
+                    int[] parameters = SceneFormula.unpack(packedIndex);
+                    byte[] generated = SceneFormula.render(parameters, length);
+                    yield new Model(family, 0, 0, 0, null, packedIndex, 0, 0, parameters, generated);
+                } catch (IllegalArgumentException exception) {
+                    throw new IOException("Invalid scene formula index", exception);
+                }
+            }
             case FAMILY_LAG -> {
                 int lag = readVarInt(input);
                 if (lag <= 0 || lag > MAXIMUM_LAG) {
@@ -1017,6 +1037,10 @@ final class SphereFormulaCodec {
             }
             case FAMILY_LAG -> writeVarInt(output, model.a());
             case FAMILY_SINE -> output.write(model.template());
+            case FAMILY_SCENE -> {
+                writeVarInt(output, model.template().length);
+                output.write(model.template());
+            }
             case FAMILY_AR2 -> {
                 output.writeShort(model.a());
                 output.writeShort(model.c());
@@ -1194,11 +1218,12 @@ final class SphereFormulaCodec {
 
     private static boolean startsAtZero(Model model) {
         return model.family() == FAMILY_PERIOD || model.family() == FAMILY_LAG
-                || model.family() == FAMILY_SINE;
+                || model.family() == FAMILY_SINE || model.family() == FAMILY_SCENE;
     }
 
     private static boolean sharedCandidate(byte[] input, Model model) {
-        if (model.family() != FAMILY_PERIOD && model.family() != FAMILY_LAG) {
+        if (model.family() != FAMILY_PERIOD && model.family() != FAMILY_LAG
+                && model.family() != FAMILY_SCENE) {
             return false;
         }
         long hits = 0;
@@ -1329,7 +1354,7 @@ final class SphereFormulaCodec {
 
     private static boolean isFlaggedFamily(int family) {
         return family == FAMILY_LCG8 || family == FAMILY_PERIOD || family == FAMILY_LINEAR
-                || family == FAMILY_LAG || family == FAMILY_SINE || isAr2Family(family);
+                || family == FAMILY_LAG || family == FAMILY_SINE || family == FAMILY_SCENE || isAr2Family(family);
     }
 
     private static boolean isAr2Family(int family) {
@@ -1364,6 +1389,9 @@ final class SphereFormulaCodec {
         }
         if (model.family() == FAMILY_SINE) {
             return sinePrediction(model, offset + position);
+        }
+        if (model.family() == FAMILY_SCENE) {
+            return Byte.toUnsignedInt(model.generated()[offset + position]);
         }
         if (isAr2Family(model.family())) {
             int index = offset + position;
@@ -1640,6 +1668,7 @@ final class SphereFormulaCodec {
             case FAMILY_ORBIT_GLOBAL -> "orbit-global";
             case FAMILY_LAG -> "lag";
             case FAMILY_SINE -> "sine";
+            case FAMILY_SCENE -> "scene";
             case FAMILY_AR2_LEGACY, FAMILY_AR2 -> "ar2";
             default -> "unknown-" + family;
         };
@@ -1673,6 +1702,7 @@ final class SphereFormulaCodec {
                     "a=" + model.a() + "; b=" + model.b() + "; seed=" + model.seed();
             case FAMILY_PERIOD -> "p=" + model.template().length;
             case FAMILY_LAG -> "lag=" + model.a();
+            case FAMILY_SCENE -> SceneFormula.describe(model.template(), model.sceneParameters());
             case FAMILY_AR2_LEGACY, FAMILY_AR2 -> "a1=" + model.a() + "; a2=" + model.c() + "; b=" + model.b()
                     + "; seeds=" + model.seed() + "," + model.seed2();
             case FAMILY_SINE -> {
@@ -1830,7 +1860,7 @@ final class SphereFormulaCodec {
                     }
                 }
             }
-            case FAMILY_LAG, FAMILY_SINE -> {
+            case FAMILY_LAG, FAMILY_SINE, FAMILY_SCENE -> {
                 for (int position = 0; position < length; position++) {
                     int predicted = flaggedPrediction(model, input, offset, position, 0);
                     int residual = (Byte.toUnsignedInt(input[offset + position]) - predicted) & 0xFF;
@@ -1949,8 +1979,15 @@ final class SphereFormulaCodec {
             int[] quaternion,
             byte[] template,
             int c,
-            int seed2
+            int seed2,
+            int[] sceneParameters,
+            byte[] generated
     ) {
+        private Model(int family, int a, int b, int seed, int[] quaternion, byte[] template,
+                      int c, int seed2) {
+            this(family, a, b, seed, quaternion, template, c, seed2, null, null);
+        }
+
         private Model(int family, int a, int b, int seed, int[] quaternion, byte[] template) {
             this(family, a, b, seed, quaternion, template, 0, 0);
         }
@@ -1958,6 +1995,8 @@ final class SphereFormulaCodec {
         private Model {
             quaternion = quaternion == null ? null : quaternion.clone();
             template = template == null ? null : template.clone();
+            sceneParameters = sceneParameters == null ? null : sceneParameters.clone();
+            generated = generated == null ? null : generated.clone();
         }
 
         @Override
@@ -1968,6 +2007,11 @@ final class SphereFormulaCodec {
         @Override
         public byte[] template() {
             return template;
+        }
+
+        @Override
+        public int[] sceneParameters() {
+            return sceneParameters == null ? null : sceneParameters.clone();
         }
     }
 

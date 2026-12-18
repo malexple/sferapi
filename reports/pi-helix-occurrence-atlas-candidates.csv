@@ -1,0 +1,11 @@
+file,block,offset,length,family_id,family,residual_kind,residual,parameters,parameter_bytes,residual_bytes,total_bytes,selected
+"delta-512.bin",0,0,512,13,"pi-helix",0,"zero","prefix=4096; helix=4x4; path=independent; I0=11; steps=1,1,1; correctionBytes=82",92,0,96,true
+"delta-512.bin",0,0,512,5,"linear",1,"arithmetic","a=125; b=98; seed=48",3,490,499,false
+"delta-512.bin",0,0,512,5,"linear",1,"arithmetic","a=143; b=199; seed=48",3,490,499,false
+"delta-512.bin",0,0,512,4,"period",2,"flagged","p=64",65,433,504,false
+"delta-512.bin",0,0,512,11,"ar2",1,"arithmetic","a1=-1174; a2=-16384; b=4177920; seeds=48,141",10,489,505,false
+"delta-512.bin",0,0,512,5,"linear",1,"arithmetic","a=248; b=126; seed=48",3,500,509,false
+"delta-512.bin",0,0,512,0,"ranks",1,"arithmetic","—",0,512,518,false
+"delta-512.bin",0,0,512,11,"ar2",1,"arithmetic","a1=-533; a2=1342; b=1986894; seeds=48,141",10,503,519,false
+"delta-512.bin",0,0,512,5,"linear",1,"arithmetic","a=16; b=118; seed=48",3,513,522,false
+"delta-512.bin",0,0,512,4,"period",2,"flagged","p=137",139,461,606,false

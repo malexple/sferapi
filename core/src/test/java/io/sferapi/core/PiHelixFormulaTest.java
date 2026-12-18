@@ -91,6 +91,23 @@ class PiHelixFormulaTest {
     }
 
     @Test
+    void occurrenceBranchingBeatsNearestChoiceOnRepeatedAlternativeCorrections() throws Exception {
+        byte[] input = independentPath(256);
+        for (int token = 20; token < 120; token++) {
+            int value = tokenAt(independentIndex(token) + 512);
+            input[token * 2] = (byte) (value >>> 8);
+            input[token * 2 + 1] = (byte) value;
+        }
+
+        byte[] payload = SphereFormulaCodec.compress(input, 0);
+        FormulaAnalysis analysis = SparCodec.analyzeFormula(input, 0);
+        assertArrayEquals(input, SphereFormulaCodec.decompress(payload, 0, input.length));
+        assertEquals("pi-helix", analysis.blocks().getFirst().family());
+        assertTrue(analysis.archiveBytes() <= 125,
+                "occurrence-branching archive was " + analysis.archiveBytes() + " bytes");
+    }
+
+    @Test
     void pathLeavingPrefixUsesFallbackInsteadOfOversizedCorrection() throws Exception {
         byte[] input = new byte[512];
         for (int token = 0; token < 256; token++) {

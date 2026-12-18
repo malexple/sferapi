@@ -27,6 +27,7 @@ final class PiHelixFormula {
     private static final int ANCHOR_TOKENS = 8;
     private static final int MAXIMUM_SEED_PATHS = 4096;
     private static final int INITIAL_BEAM_WIDTH = 64;
+    private static final int OCCURRENCE_BRANCHES = 4;
     private static final int FINALISTS = 8;
     private static final double LOG_2 = 0.6931471805599453;
 
@@ -64,30 +65,45 @@ final class PiHelixFormula {
             beam.add(new BeamState(path));
         }
         for (int token = 0; token < tokenCount; token++) {
+            List<BeamBranch> branches = new ArrayList<>();
             for (BeamState state : beam) {
-                state.advance(prefix, tokens[token], token);
+                state.addBranches(prefix, tokens[token], token, branches);
             }
-            if (token == 15) {
-                beam = prune(beam, 32);
-            } else if (token == 63) {
-                beam = prune(beam, 16);
-            } else if (token == 255) {
-                beam = prune(beam, 8);
-            } else if (token == 1023) {
-                beam = prune(beam, 4);
-            }
+            beam = materialize(branches, beamWidthAfter(token));
         }
         beam = prune(beam, FINALISTS);
         Candidate best = null;
         for (BeamState state : beam) {
-            HelixPath path = state.path;
-            Candidate candidate = build(prefix, tokens, path.initial(), path.formula(),
-                    path.stepA(), path.stepB(), path.stepG());
+            Candidate candidate = build(prefix, tokens, state);
             if (best == null || candidate.score() < best.score()) {
                 best = candidate;
             }
         }
         return best;
+    }
+
+    private static int beamWidthAfter(int token) {
+        if (token >= 1023) {
+            return 4;
+        }
+        if (token >= 255) {
+            return 8;
+        }
+        if (token >= 63) {
+            return 16;
+        }
+        return token >= 15 ? 32 : INITIAL_BEAM_WIDTH;
+    }
+
+    private static List<BeamState> materialize(List<BeamBranch> branches, int width) {
+        branches.sort(Comparator.comparingDouble(BeamBranch::score)
+                .thenComparing(branch -> branch.parent().path, PiHelixFormula::comparePaths)
+                .thenComparingInt(BeamBranch::symbol));
+        List<BeamState> result = new ArrayList<>(Math.min(width, branches.size()));
+        for (BeamBranch branch : branches.subList(0, Math.min(width, branches.size()))) {
+            result.add(new BeamState(branch));
+        }
+        return result;
     }
 
     private static List<HelixPath> seedPaths(Prefix prefix, int[] tokens) {
@@ -283,8 +299,14 @@ final class PiHelixFormula {
                 + "; correctionBytes=" + p[8];
     }
 
-    private static Candidate build(Prefix prefix, int[] tokens, int initial, int formula,
-                                   int stepA, int stepB, int stepG) {
+    private static Candidate build(Prefix prefix, int[] tokens, BeamState state) {
+        int[] symbols = new int[tokens.length];
+        BeamState cursor = state;
+        for (int token = tokens.length - 1; token >= 0; token--) {
+            symbols[token] = cursor.symbol;
+            cursor = cursor.parent;
+        }
+        HelixPath selected = state.path;
         ByteArrayOutputStream correctionBytes = new ByteArrayOutputStream();
         DataOutputStream correctionOutput = new DataOutputStream(correctionBytes);
         ArithmeticEncoder encoder = new ArithmeticEncoder();
@@ -294,31 +316,21 @@ final class PiHelixFormula {
         int literals = 0;
         try {
             for (int token = 0; token < tokens.length; token++) {
-                long predicted = path(initial, formula, stepA, stepB, stepG, token);
-                int[] occurrences = prefix.occurrences(tokens[token]);
-                int symbol;
-                if (occurrences == null) {
-                    symbol = 1;
+                long predicted = path(selected, token);
+                int symbol = symbols[token];
+                if (symbol == 1) {
                     literals++;
                     long safe = validIndex(predicted) ? predicted : 0;
                     int value = prefix.tokenAt((int) safe);
                     generated[token * 2] = (byte) (value >>> 8);
                     generated[token * 2 + 1] = (byte) value;
                 } else {
-                    int nearest = nearest(occurrences, predicted);
-                    long delta = nearest - predicted;
-                    if (delta >= -PREFIX_DIGITS && delta <= PREFIX_DIGITS) {
-                        symbol = delta == 0 ? 0 : zigzag(Math.toIntExact(delta)) + 2;
-                        generated[token * 2] = (byte) (tokens[token] >>> 8);
-                        generated[token * 2 + 1] = (byte) tokens[token];
-                    } else {
-                        symbol = 1;
-                        literals++;
-                        long safe = validIndex(predicted) ? predicted : 0;
-                        int value = prefix.tokenAt((int) safe);
-                        generated[token * 2] = (byte) (value >>> 8);
-                        generated[token * 2 + 1] = (byte) value;
+                    long index = predicted + (symbol == 0 ? 0 : unzigzag(symbol - 2));
+                    if (!validIndex(index) || prefix.tokenAt((int) index) != tokens[token]) {
+                        throw new IllegalStateException("Invalid occurrence-beam history");
                     }
+                    generated[token * 2] = (byte) (tokens[token] >>> 8);
+                    generated[token * 2 + 1] = (byte) tokens[token];
                 }
                 encoder.encode(flags, symbol == 0 ? 0 : 1);
                 flags.update(symbol == 0 ? 0 : 1);
@@ -333,8 +345,9 @@ final class PiHelixFormula {
             throw new IllegalStateException("In-memory pi-helix write failed", exception);
         }
         byte[] encodedCorrections = correctionBytes.toByteArray();
-        int[] parameters = {HEX_PER_TOKEN, LOCAL_SPIRALS, LOCAL_POSITIONS, formula, initial,
-                stepA, stepB, stepG, encodedCorrections.length, literals};
+        int[] parameters = {HEX_PER_TOKEN, LOCAL_SPIRALS, LOCAL_POSITIONS, selected.formula(),
+                selected.initial(), selected.stepA(), selected.stepB(), selected.stepG(),
+                encodedCorrections.length, literals};
         byte[] serialized = serialize(parameters, encodedCorrections);
         return new Candidate(serialized, parameters, generated, serialized.length + literals * 3);
     }
@@ -379,6 +392,20 @@ final class PiHelixFormula {
         local = (int) ((local + (long) stepB * token) % LOCAL_SPIRALS);
         global += (long) stepG * token;
         return (global * LOCAL_SPIRALS + local) * LOCAL_POSITIONS + position;
+    }
+
+    private static int lowerBound(int[] sorted, long target) {
+        int low = 0;
+        int high = sorted.length;
+        while (low < high) {
+            int middle = (low + high) >>> 1;
+            if (sorted[middle] < target) {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        return low;
     }
 
     private static int nearest(int[] sorted, long target) {
@@ -457,39 +484,110 @@ final class PiHelixFormula {
     private record HelixPath(int formula, int initial, int stepA, int stepB, int stepG) {
     }
 
+    private record BeamBranch(BeamState parent, int symbol, double bits, int literals) {
+        private double score() {
+            return bits + literals * 16.0;
+        }
+    }
+
     private static final class BeamState {
         private final HelixPath path;
-        private final FrequencyTable flags = new FrequencyTable(2);
-        private final FrequencyTable values = new FrequencyTable(CORRECTION_SYMBOLS - 1);
-        private double bits;
-        private int literals;
+        private final BeamState parent;
+        private final int symbol;
+        private final FrequencyTable flags;
+        private final FrequencyTable values;
+        private final double bits;
+        private final int literals;
 
         private BeamState(HelixPath path) {
             this.path = path;
+            parent = null;
+            symbol = -1;
+            flags = new FrequencyTable(2);
+            values = new FrequencyTable(CORRECTION_SYMBOLS - 1);
+            bits = 0.0;
+            literals = 0;
         }
 
-        private void advance(Prefix prefix, int tokenValue, int token) {
-            long predicted = path(path, token);
-            int[] occurrences = prefix.occurrences(tokenValue);
-            int symbol = 1;
-            if (occurrences != null) {
-                long delta = nearest(occurrences, predicted) - predicted;
-                if (delta >= -PREFIX_DIGITS && delta <= PREFIX_DIGITS) {
-                    symbol = delta == 0 ? 0 : zigzag(Math.toIntExact(delta)) + 2;
-                }
-            }
-            if (symbol == 1) {
-                literals++;
-            }
+        private BeamState(BeamBranch branch) {
+            parent = branch.parent();
+            path = parent.path;
+            symbol = branch.symbol();
+            flags = new FrequencyTable(parent.flags);
+            values = new FrequencyTable(parent.values);
+            bits = branch.bits();
+            literals = branch.literals();
             int nonzero = symbol == 0 ? 0 : 1;
-            bits += bitCost(flags, nonzero);
             // Preserve family 13's established wire model: both encoder and decoder update twice.
             flags.update(nonzero);
             flags.update(nonzero);
             if (symbol != 0) {
-                bits += bitCost(values, symbol - 1);
                 values.update(symbol - 1);
                 values.update(symbol - 1);
+            }
+        }
+
+        private void addBranches(Prefix prefix, int tokenValue, int token, List<BeamBranch> output) {
+            long predicted = path(path, token);
+            int[] occurrences = prefix.occurrences(tokenValue);
+            List<Integer> symbols = new ArrayList<>();
+            if (occurrences != null) {
+                int insertion = lowerBound(occurrences, predicted);
+                if (insertion < occurrences.length) {
+                    addSymbol(symbols, correctionSymbol(occurrences[insertion], predicted));
+                }
+                if (insertion > 0) {
+                    addSymbol(symbols, correctionSymbol(occurrences[insertion - 1], predicted));
+                }
+                addSymbol(symbols, correctionSymbol(nearest(occurrences, predicted), predicted));
+                int cheapest = -1;
+                double cheapestCost = Double.POSITIVE_INFINITY;
+                for (int occurrence : occurrences) {
+                    int candidate = correctionSymbol(occurrence, predicted);
+                    if (candidate < 0) {
+                        continue;
+                    }
+                    double cost = incrementalCost(candidate);
+                    if (cost < cheapestCost) {
+                        cheapestCost = cost;
+                        cheapest = candidate;
+                    }
+                }
+                if (cheapest >= 0) {
+                    addSymbol(symbols, cheapest);
+                }
+            }
+            List<BeamBranch> local = new ArrayList<>(symbols.size() + 1);
+            for (int candidate : symbols) {
+                local.add(branch(candidate));
+            }
+            local.add(branch(1));
+            local.sort(Comparator.comparingDouble(BeamBranch::score).thenComparingInt(BeamBranch::symbol));
+            output.addAll(local.subList(0, Math.min(OCCURRENCE_BRANCHES, local.size())));
+        }
+
+        private BeamBranch branch(int symbol) {
+            return new BeamBranch(this, symbol, bits + incrementalCost(symbol),
+                    literals + (symbol == 1 ? 1 : 0));
+        }
+
+        private double incrementalCost(int symbol) {
+            int nonzero = symbol == 0 ? 0 : 1;
+            double cost = bitCost(flags, nonzero);
+            return symbol == 0 ? cost : cost + bitCost(values, symbol - 1);
+        }
+
+        private static int correctionSymbol(int occurrence, long predicted) {
+            long delta = occurrence - predicted;
+            if (delta < -PREFIX_DIGITS || delta > PREFIX_DIGITS) {
+                return -1;
+            }
+            return delta == 0 ? 0 : zigzag(Math.toIntExact(delta)) + 2;
+        }
+
+        private static void addSymbol(List<Integer> symbols, int symbol) {
+            if (symbol >= 0 && !symbols.contains(symbol)) {
+                symbols.add(symbol);
             }
         }
 

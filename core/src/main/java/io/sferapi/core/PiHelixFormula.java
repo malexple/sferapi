@@ -5,11 +5,14 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 
-/** Experimental pi-index paths on a two-level discrete helix, with exact index corrections. */
+/** Beam-searched pi-index paths on a two-level discrete helix, with exact index corrections. */
 final class PiHelixFormula {
     static final int PREFIX_DIGITS = 4096;
     static final int LOCAL_SPIRALS = 4;
@@ -21,6 +24,11 @@ final class PiHelixFormula {
     private static final int CORRECTION_SYMBOLS = PREFIX_DIGITS * 2 + 3;
     private static final int FORMULA_FLAT = 0;
     private static final int FORMULA_INDEPENDENT = 1;
+    private static final int ANCHOR_TOKENS = 8;
+    private static final int MAXIMUM_SEED_PATHS = 4096;
+    private static final int INITIAL_BEAM_WIDTH = 64;
+    private static final int FINALISTS = 8;
+    private static final double LOG_2 = 0.6931471805599453;
 
     private PiHelixFormula() {
     }
@@ -31,7 +39,7 @@ final class PiHelixFormula {
     record Restored(int[] parameters, byte[] generated) {
     }
 
-    /** Searches exact and corrected paths over the first two token occurrences. */
+    /** Beam search over anchor-derived paths with adaptive correction-cost pruning. */
     static Candidate fit(byte[] input, int offset, int length) {
         if (offset != 0 || length != input.length || length < 16 || length > MAXIMUM_INPUT
                 || (length & 1) != 0) {
@@ -44,32 +52,152 @@ final class PiHelixFormula {
             tokens[index] = (Byte.toUnsignedInt(input[index * 2]) << 8)
                     | Byte.toUnsignedInt(input[index * 2 + 1]);
         }
-        int[] first = prefix.occurrences(tokens[0]);
-        int[] second = prefix.occurrences(tokens[1]);
-        if (first == null || second == null) {
+
+        List<HelixPath> seeds = seedPaths(prefix, tokens);
+        if (seeds.isEmpty()) {
             return null;
         }
-
+        seeds.sort(Comparator.comparingDouble((HelixPath path) -> probeScore(prefix, tokens, path))
+                .thenComparing(PiHelixFormula::comparePaths));
+        List<BeamState> beam = new ArrayList<>(INITIAL_BEAM_WIDTH);
+        for (HelixPath path : seeds.subList(0, Math.min(INITIAL_BEAM_WIDTH, seeds.size()))) {
+            beam.add(new BeamState(path));
+        }
+        for (int token = 0; token < tokenCount; token++) {
+            for (BeamState state : beam) {
+                state.advance(prefix, tokens[token], token);
+            }
+            if (token == 15) {
+                beam = prune(beam, 32);
+            } else if (token == 63) {
+                beam = prune(beam, 16);
+            } else if (token == 255) {
+                beam = prune(beam, 8);
+            } else if (token == 1023) {
+                beam = prune(beam, 4);
+            }
+        }
+        beam = prune(beam, FINALISTS);
         Candidate best = null;
-        Set<String> visited = new HashSet<>();
-        for (int initial : first) {
-            for (int next : second) {
-                Candidate flat = candidateForPair(prefix, tokens, initial, next, FORMULA_FLAT);
-                if (flat != null && visited.add("f" + initial + ":" + (next - initial))
-                        && (best == null || flat.score() < best.score())) {
-                    best = flat;
+        for (BeamState state : beam) {
+            HelixPath path = state.path;
+            Candidate candidate = build(prefix, tokens, path.initial(), path.formula(),
+                    path.stepA(), path.stepB(), path.stepG());
+            if (best == null || candidate.score() < best.score()) {
+                best = candidate;
+            }
+        }
+        return best;
+    }
+
+    private static List<HelixPath> seedPaths(Prefix prefix, int[] tokens) {
+        Set<HelixPath> unique = new HashSet<>();
+        int anchors = Math.min(ANCHOR_TOKENS, tokens.length);
+        for (int first = 0; first < anchors - 1; first++) {
+            int[] left = prefix.occurrences(tokens[first]);
+            if (left == null) {
+                continue;
+            }
+            for (int second = first + 1; second < anchors; second++) {
+                int[] right = prefix.occurrences(tokens[second]);
+                if (right == null) {
+                    continue;
                 }
-                Candidate independent = candidateForPair(prefix, tokens, initial, next, FORMULA_INDEPENDENT);
-                if (independent != null) {
-                    int[] p = independent.parameters();
-                    if (visited.add("i" + initial + ":" + p[5] + ":" + p[6] + ":" + p[7])
-                            && (best == null || independent.score() < best.score())) {
-                        best = independent;
+                int distance = second - first;
+                for (int initialAnchor : left) {
+                    for (int nextAnchor : right) {
+                        int difference = nextAnchor - initialAnchor;
+                        if (difference % distance == 0) {
+                            int initial = initialAnchor - difference / distance * first;
+                            if (initial >= 0 && initial < PREFIX_DIGITS) {
+                                addSeed(unique, new HelixPath(FORMULA_FLAT, initial,
+                                        difference / distance, 0, 0), prefix, first, initialAnchor,
+                                        second, nextAnchor);
+                            }
+                        }
+                        addIndependentSeeds(unique, initialAnchor, nextAnchor, first, second, prefix);
                     }
                 }
             }
         }
-        return best;
+        return new ArrayList<>(unique);
+    }
+
+    private static void addIndependentSeeds(Set<HelixPath> seeds, int left, int right,
+                                            int first, int second, Prefix prefix) {
+        int distance = second - first;
+        int globalDifference = right / (LOCAL_SPIRALS * LOCAL_POSITIONS)
+                - left / (LOCAL_SPIRALS * LOCAL_POSITIONS);
+        if (globalDifference % distance != 0) {
+            return;
+        }
+        int stepG = globalDifference / distance;
+        for (int stepPosition = 0; stepPosition < LOCAL_POSITIONS; stepPosition++) {
+            for (int stepLocal = 0; stepLocal < LOCAL_SPIRALS; stepLocal++) {
+                int position = Math.floorMod(left % LOCAL_POSITIONS - stepPosition * first,
+                        LOCAL_POSITIONS);
+                int local = Math.floorMod((left / LOCAL_POSITIONS) % LOCAL_SPIRALS - stepLocal * first,
+                        LOCAL_SPIRALS);
+                int global = left / (LOCAL_SPIRALS * LOCAL_POSITIONS) - stepG * first;
+                if (global < 0) {
+                    continue;
+                }
+                int initial = (global * LOCAL_SPIRALS + local) * LOCAL_POSITIONS + position;
+                if (initial < PREFIX_DIGITS) {
+                    addSeed(seeds, new HelixPath(FORMULA_INDEPENDENT, initial,
+                            stepPosition, stepLocal, stepG), prefix, first, left, second, right);
+                }
+            }
+        }
+    }
+
+    private static void addSeed(Set<HelixPath> seeds, HelixPath path, Prefix prefix,
+                                int first, int left, int second, int right) {
+        if (seeds.size() >= MAXIMUM_SEED_PATHS || seeds.contains(path)) {
+            return;
+        }
+        if (path(path, first) == left && path(path, second) == right) {
+            seeds.add(path);
+        }
+    }
+
+    private static double probeScore(Prefix prefix, int[] tokens, HelixPath path) {
+        double score = 0.0;
+        int probes = Math.min(tokens.length, 16);
+        for (int token = 0; token < probes; token++) {
+            long predicted = path(path, token);
+            int[] occurrences = prefix.occurrences(tokens[token]);
+            if (occurrences == null || !validIndex(predicted)) {
+                score += 24.0;
+                continue;
+            }
+            long delta = nearest(occurrences, predicted) - predicted;
+            score += delta == 0 ? 0.0 : 3.0 + Math.log1p(Math.abs(delta)) / LOG_2;
+        }
+        return score;
+    }
+
+    private static List<BeamState> prune(List<BeamState> states, int width) {
+        states.sort(Comparator.comparingDouble(BeamState::score)
+                .thenComparing(state -> state.path, PiHelixFormula::comparePaths));
+        return new ArrayList<>(states.subList(0, Math.min(width, states.size())));
+    }
+
+    private static int comparePaths(HelixPath left, HelixPath right) {
+        int comparison = Integer.compare(left.formula(), right.formula());
+        if (comparison != 0) {
+            return comparison;
+        }
+        comparison = Integer.compare(left.initial(), right.initial());
+        if (comparison != 0) {
+            return comparison;
+        }
+        comparison = Integer.compare(left.stepA(), right.stepA());
+        if (comparison != 0) {
+            return comparison;
+        }
+        comparison = Integer.compare(left.stepB(), right.stepB());
+        return comparison != 0 ? comparison : Integer.compare(left.stepG(), right.stepG());
     }
 
     static Restored restore(byte[] serialized, int expectedSize) throws IOException {
@@ -155,25 +283,6 @@ final class PiHelixFormula {
                 + "; correctionBytes=" + p[8];
     }
 
-    private static Candidate candidateForPair(Prefix prefix, int[] tokens, int initial, int next, int formula) {
-        int stepA;
-        int stepB = 0;
-        int stepG = 0;
-        if (formula == FORMULA_FLAT) {
-            stepA = next - initial;
-        } else {
-            stepA = Math.floorMod(next % LOCAL_POSITIONS - initial % LOCAL_POSITIONS, LOCAL_POSITIONS);
-            int firstLocal = (initial / LOCAL_POSITIONS) % LOCAL_SPIRALS;
-            int nextLocal = (next / LOCAL_POSITIONS) % LOCAL_SPIRALS;
-            stepB = Math.floorMod(nextLocal - firstLocal, LOCAL_SPIRALS);
-            stepG = next / (LOCAL_SPIRALS * LOCAL_POSITIONS)
-                    - initial / (LOCAL_SPIRALS * LOCAL_POSITIONS);
-        }
-        long third = path(initial, formula, stepA, stepB, stepG, 2);
-        return validIndex(third) && prefix.matches(tokens[2], (int) third)
-                ? build(prefix, tokens, initial, formula, stepA, stepB, stepG) : null;
-    }
-
     private static Candidate build(Prefix prefix, int[] tokens, int initial, int formula,
                                    int stepA, int stepB, int stepG) {
         ByteArrayOutputStream correctionBytes = new ByteArrayOutputStream();
@@ -253,6 +362,10 @@ final class PiHelixFormula {
         } catch (IOException exception) {
             throw new IllegalStateException("In-memory pi-helix serialization failed", exception);
         }
+    }
+
+    private static long path(HelixPath path, int token) {
+        return path(path.initial(), path.formula(), path.stepA(), path.stepB(), path.stepG(), token);
     }
 
     private static long path(int initial, int formula, int stepA, int stepB, int stepG, int token) {
@@ -341,6 +454,54 @@ final class PiHelixFormula {
         throw new IOException("Oversized pi-helix varint");
     }
 
+    private record HelixPath(int formula, int initial, int stepA, int stepB, int stepG) {
+    }
+
+    private static final class BeamState {
+        private final HelixPath path;
+        private final FrequencyTable flags = new FrequencyTable(2);
+        private final FrequencyTable values = new FrequencyTable(CORRECTION_SYMBOLS - 1);
+        private double bits;
+        private int literals;
+
+        private BeamState(HelixPath path) {
+            this.path = path;
+        }
+
+        private void advance(Prefix prefix, int tokenValue, int token) {
+            long predicted = path(path, token);
+            int[] occurrences = prefix.occurrences(tokenValue);
+            int symbol = 1;
+            if (occurrences != null) {
+                long delta = nearest(occurrences, predicted) - predicted;
+                if (delta >= -PREFIX_DIGITS && delta <= PREFIX_DIGITS) {
+                    symbol = delta == 0 ? 0 : zigzag(Math.toIntExact(delta)) + 2;
+                }
+            }
+            if (symbol == 1) {
+                literals++;
+            }
+            int nonzero = symbol == 0 ? 0 : 1;
+            bits += bitCost(flags, nonzero);
+            // Preserve family 13's established wire model: both encoder and decoder update twice.
+            flags.update(nonzero);
+            flags.update(nonzero);
+            if (symbol != 0) {
+                bits += bitCost(values, symbol - 1);
+                values.update(symbol - 1);
+                values.update(symbol - 1);
+            }
+        }
+
+        private double score() {
+            return bits + literals * 16.0;
+        }
+    }
+
+    private static double bitCost(FrequencyTable frequencies, int symbol) {
+        return -Math.log((double) frequencies.frequency(symbol) / frequencies.total()) / LOG_2;
+    }
+
     private static final class PrefixHolder {
         private static final Prefix INSTANCE = new Prefix();
     }
@@ -373,10 +534,6 @@ final class PiHelixFormula {
 
         private int[] occurrences(int token) {
             return occurrences[token];
-        }
-
-        private boolean matches(int token, int index) {
-            return tokenAt(index) == token;
         }
 
         private int tokenAt(int index) {

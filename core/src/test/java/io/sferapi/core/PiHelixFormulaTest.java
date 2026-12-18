@@ -35,7 +35,7 @@ class PiHelixFormulaTest {
         FormulaAnalysis analysis = SparCodec.analyzeFormula(input, 0);
         assertArrayEquals(input, SphereFormulaCodec.decompress(payload, 0, input.length));
         assertEquals("pi-helix", analysis.blocks().getFirst().family());
-        assertTrue(analysis.archiveBytes() < 100, "archive was " + analysis.archiveBytes() + " bytes");
+        assertTrue(analysis.archiveBytes() <= 44, "archive regressed to " + analysis.archiveBytes() + " bytes");
     }
 
     @Test
@@ -47,7 +47,30 @@ class PiHelixFormulaTest {
         assertEquals(0, candidate.parameters()[3], "linear index path");
         assertArrayEquals(input, candidate.generated());
         byte[] payload = SphereFormulaCodec.compress(input, 0);
+        FormulaAnalysis analysis = SparCodec.analyzeFormula(input, 0);
         assertArrayEquals(input, SphereFormulaCodec.decompress(payload, 0, input.length));
+        assertTrue(analysis.archiveBytes() <= 42, "linear archive regressed to " + analysis.archiveBytes());
+    }
+
+    @Test
+    void beamSearchRecoversWhenTheFirstThreeTokensAreAbsent() throws Exception {
+        byte[] input = independentPath(256);
+        int absent = absentToken();
+        for (int token = 0; token < 3; token++) {
+            input[token * 2] = (byte) (absent >>> 8);
+            input[token * 2 + 1] = (byte) absent;
+        }
+
+        PiHelixFormula.Candidate candidate = PiHelixFormula.fit(input, 0, input.length);
+        assertNotNull(candidate);
+        assertEquals(1, candidate.parameters()[3]);
+        assertTrue(candidate.parameters()[9] >= 3, "the absent prefix tokens must use fallback");
+        byte[] payload = SphereFormulaCodec.compress(input, 0);
+        FormulaAnalysis analysis = SparCodec.analyzeFormula(input, 0);
+        assertArrayEquals(input, SphereFormulaCodec.decompress(payload, 0, input.length));
+        assertEquals("pi-helix", analysis.blocks().getFirst().family());
+        assertTrue(analysis.archiveBytes() < 80,
+                "damaged-anchor archive was " + analysis.archiveBytes() + " bytes");
     }
 
     @Test
@@ -123,6 +146,16 @@ class PiHelixFormulaTest {
             result[token * 2 + 1] = (byte) value;
         }
         return result;
+    }
+
+    private static int absentToken() {
+        String prefix = PiHelixFormula.prefixDigitsForTest();
+        for (int token = 0; token <= 0xFFFF; token++) {
+            if (!prefix.contains(String.format("%04X", token))) {
+                return token;
+            }
+        }
+        throw new AssertionError("The short prefix unexpectedly contains every token");
     }
 
     private static int tokenAt(long index) {

@@ -1,0 +1,28 @@
+file,block,offset,length,family_id,family,residual_kind,residual,parameters,parameter_bytes,residual_bytes,total_bytes,selected
+"damaged-anchors.bin",0,0,512,13,"pi-helix",2,"flagged","prefix=4096; helix=4x4; path=independent; I0=11; steps=1,1,1; correctionBytes=8",18,10,33,true
+"damaged-anchors.bin",0,0,512,0,"ranks",1,"arithmetic","—",0,513,519,false
+"damaged-anchors.bin",0,0,512,5,"linear",1,"arithmetic","a=194; b=0; seed=0",3,515,524,false
+"damaged-anchors.bin",0,0,512,5,"linear",1,"arithmetic","a=198; b=0; seed=0",3,515,524,false
+"damaged-anchors.bin",0,0,512,5,"linear",1,"arithmetic","a=66; b=0; seed=0",3,515,524,false
+"damaged-anchors.bin",0,0,512,5,"linear",1,"arithmetic","a=98; b=0; seed=0",3,515,524,false
+"damaged-anchors.bin",0,0,512,11,"ar2",1,"arithmetic","a1=408; a2=-16384; b=4105638; seeds=0,0",10,512,528,false
+"damaged-anchors.bin",0,0,512,11,"ar2",1,"arithmetic","a1=108; a2=1230; b=1915280; seeds=0,0",10,532,548,false
+"independent.bin",0,0,512,13,"pi-helix",0,"zero","prefix=4096; helix=4x4; path=independent; I0=11; steps=1,1,1; correctionBytes=1",11,0,15,true
+"independent.bin",0,0,512,0,"ranks",1,"arithmetic","—",0,515,521,false
+"independent.bin",0,0,512,5,"linear",1,"arithmetic","a=125; b=98; seed=48",3,514,523,false
+"independent.bin",0,0,512,5,"linear",1,"arithmetic","a=3; b=222; seed=48",3,514,523,false
+"independent.bin",0,0,512,11,"ar2",1,"arithmetic","a1=-376; a2=-16384; b=4177920; seeds=48,141",10,513,529,false
+"independent.bin",0,0,512,5,"linear",1,"arithmetic","a=68; b=228; seed=48",3,521,530,false
+"independent.bin",0,0,512,5,"linear",1,"arithmetic","a=56; b=130; seed=48",3,525,534,false
+"independent.bin",0,0,512,11,"ar2",1,"arithmetic","a1=-170; a2=1011; b=1989930; seeds=48,141",10,531,547,false
+"linear.bin",0,0,128,13,"pi-helix",0,"zero","prefix=4096; helix=4x4; path=linear; I0=17; steps=53,0,0; correctionBytes=1",9,0,13,true
+"linear.bin",0,0,128,0,"ranks",1,"arithmetic","—",0,129,135,false
+"linear.bin",0,0,128,5,"linear",1,"arithmetic","a=11; b=125; seed=49",3,128,137,false
+"linear.bin",0,0,128,5,"linear",1,"arithmetic","a=140; b=198; seed=49",3,128,137,false
+"linear.bin",0,0,128,5,"linear",1,"arithmetic","a=255; b=125; seed=49",3,128,137,false
+"linear.bin",0,0,128,5,"linear",1,"arithmetic","a=75; b=61; seed=49",3,128,137,false
+"linear.bin",0,0,128,11,"ar2",1,"arithmetic","a1=-461; a2=-16384; b=4177920; seeds=49,152",10,127,142,false
+"linear.bin",0,0,128,11,"ar2",1,"arithmetic","a1=-200; a2=-943; b=2260848; seeds=49,152",10,129,145,false
+"linear.bin",0,0,128,4,"period",2,"flagged","p=48",49,101,155,false
+"linear.bin",0,0,128,4,"period",2,"flagged","p=24",25,126,156,false
+"linear.bin",0,0,128,4,"period",2,"flagged","p=51",52,102,159,false

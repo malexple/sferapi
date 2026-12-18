@@ -240,6 +240,13 @@ def generate_procedural() -> None:
         state = (20_077 * state + 12_345) & 0xFFFF
     write("procedural/lcg16-1m.bin", bytes(lcg))
 
+    ar2 = bytearray(256 * 1024)
+    ar2[0], ar2[1] = 31, 117
+    for position in range(2, len(ar2)):
+        value = (12_288 * ar2[position - 1] + 2048 * ar2[position - 2] + 819)
+        ar2[position] = round_shift(value, 14) & 0xFF
+    write("procedural/ar2-recurrence.bin", bytes(ar2))
+
     sine = bytearray(256 * 1024)
     for index in range(len(sine)):
         sine[index] = (round(127 + 100 * math.sin(index / 80)) + local.randrange(-1, 2)) & 0xFF

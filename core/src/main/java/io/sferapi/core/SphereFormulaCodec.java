@@ -26,6 +26,7 @@ final class SphereFormulaCodec {
     private static final int FAMILY_ORBIT_GLOBAL = 7;
     private static final int FAMILY_LAG = 8;
     private static final int FAMILY_SINE = 9;
+    private static final int FAMILY_AR2 = 10;
     private static final int RESIDUAL_ZERO = 0;
     private static final int RESIDUAL_ARITHMETIC = 1;
     private static final int RESIDUAL_FLAGGED = 2;
@@ -248,6 +249,13 @@ final class SphereFormulaCodec {
         models.addAll(fitLags(input, offset, length));
         models.addAll(fitSines(input, offset, length));
         models.addAll(fitLinear(input, offset, length));
+        for (int[] ar2 : new int[][] {Ar2Fit.fit(input, offset, length),
+                Ar2Fit.fitHarmonic(input, offset, length)}) {
+            if (ar2 != null) {
+                models.add(new Model(FAMILY_AR2, ar2[0], ar2[2], Byte.toUnsignedInt(input[offset]),
+                        null, null, ar2[1], Byte.toUnsignedInt(input[offset + 1])));
+            }
+        }
         return models;
     }
 
@@ -599,6 +607,17 @@ final class SphereFormulaCodec {
                     previous = actual;
                 }
             }
+            case FAMILY_AR2 -> {
+                FrequencyTable[] tables = createTables(SYMBOLS, SYMBOLS);
+                for (int position = 2; position < length; position++) {
+                    int previous = Byte.toUnsignedInt(input[offset + position - 1]);
+                    int predicted = flaggedPrediction(model, input, offset, position, previous);
+                    int actual = Byte.toUnsignedInt(input[offset + position]);
+                    int residual = (actual - predicted) & 0xFF;
+                    encoder.encode(tables[predicted], residual);
+                    zero &= residual == 0;
+                }
+            }
             case FAMILY_LAG, FAMILY_SINE -> {
                 FrequencyTable[] tables = createTables(SYMBOLS, SYMBOLS);
                 for (int position = 0; position < length; position++) {
@@ -675,6 +694,16 @@ final class SphereFormulaCodec {
                 }
                 return true;
             }
+            case FAMILY_AR2 -> {
+                for (int position = 2; position < length; position++) {
+                    int previous = Byte.toUnsignedInt(input[offset + position - 1]);
+                    if (flaggedPrediction(model, input, offset, position, previous)
+                            != Byte.toUnsignedInt(input[offset + position])) {
+                        return false;
+                    }
+                }
+                return true;
+            }
             case FAMILY_LAG, FAMILY_SINE -> {
                 for (int position = 0; position < length; position++) {
                     if (flaggedPrediction(model, input, offset, position, 0)
@@ -717,6 +746,7 @@ final class SphereFormulaCodec {
             case FAMILY_LCG16 -> decodeLcg16(output, offset, length, model, residual, zero);
             case FAMILY_PERIOD -> decodePeriod(output, offset, length, model, residual, zero);
             case FAMILY_LINEAR -> decodeLinear(output, offset, length, model, residual, zero);
+            case FAMILY_AR2 -> decodeAr2(output, offset, length, model, residual, zero);
             case FAMILY_LAG, FAMILY_SINE -> decodeLag(output, offset, length, model, residual, zero);
             default -> throw new IOException("Unknown formula family");
         }
@@ -927,6 +957,14 @@ final class SphereFormulaCodec {
                 }
                 yield new Model(family, 0, 0, 0, null, raw);
             }
+            case FAMILY_AR2 -> {
+                int a1 = input.readShort();
+                int a2 = input.readShort();
+                int bias = input.readShort();
+                int seed = input.readUnsignedByte();
+                int seed2 = input.readUnsignedByte();
+                yield new Model(family, a1, bias, seed, null, null, a2, seed2);
+            }
             case FAMILY_LAG -> {
                 int lag = readVarInt(input);
                 if (lag <= 0 || lag > MAXIMUM_LAG) {
@@ -968,6 +1006,13 @@ final class SphereFormulaCodec {
             }
             case FAMILY_LAG -> writeVarInt(output, model.a());
             case FAMILY_SINE -> output.write(model.template());
+            case FAMILY_AR2 -> {
+                output.writeShort(model.a());
+                output.writeShort(model.c());
+                output.writeShort(model.b());
+                output.writeByte(model.seed());
+                output.writeByte(model.seed2());
+            }
             default -> throw new IllegalStateException("Unknown formula family");
         }
     }
@@ -1154,6 +1199,29 @@ final class SphereFormulaCodec {
         return hits * 2L >= input.length;
     }
 
+    private static void decodeAr2(
+            byte[] output,
+            int offset,
+            int length,
+            Model model,
+            byte[] residual,
+            boolean zero
+    ) throws IOException {
+        if (length < 2) {
+            throw new IOException("AR2 requires at least two seed bytes");
+        }
+        ArithmeticDecoder decoder = zero ? null : new ArithmeticDecoder(residual);
+        FrequencyTable[] tables = zero ? null : createTables(SYMBOLS, SYMBOLS);
+        output[offset] = (byte) model.seed();
+        output[offset + 1] = (byte) model.seed2();
+        for (int position = 2; position < length; position++) {
+            int previous = Byte.toUnsignedInt(output[offset + position - 1]);
+            int predicted = flaggedPrediction(model, output, offset, position, previous);
+            int correction = zero ? 0 : decoder.decode(tables[predicted]);
+            output[offset + position] = (byte) ((predicted + correction) & 0xFF);
+        }
+    }
+
     private static void decodeLag(
             byte[] output,
             int offset,
@@ -1250,7 +1318,19 @@ final class SphereFormulaCodec {
 
     private static boolean isFlaggedFamily(int family) {
         return family == FAMILY_LCG8 || family == FAMILY_PERIOD || family == FAMILY_LINEAR
-                || family == FAMILY_LAG || family == FAMILY_SINE;
+                || family == FAMILY_LAG || family == FAMILY_SINE || family == FAMILY_AR2;
+    }
+
+    private static int ar2Prediction(Model model, int previous, int previous2) {
+        long value = (long) model.a() * previous + (long) model.c() * previous2 + model.b();
+        return SphereFixedGeometry.roundShift(value, 14) & 0xFF;
+    }
+
+    private static int historyBytes(Model model) {
+        if (model.family() == FAMILY_AR2) {
+            return 2;
+        }
+        return startsAtZero(model) ? 0 : 1;
     }
 
     private static int flaggedPrediction(Model model, byte[] data, int offset, int position, int previous) {
@@ -1260,6 +1340,11 @@ final class SphereFormulaCodec {
         }
         if (model.family() == FAMILY_SINE) {
             return sinePrediction(model, offset + position);
+        }
+        if (model.family() == FAMILY_AR2) {
+            int index = offset + position;
+            int previous2 = index > 1 ? Byte.toUnsignedInt(data[index - 2]) : model.seed();
+            return ar2Prediction(model, previous, previous2);
         }
         if (model.family() == FAMILY_LAG) {
             int index = offset + position;
@@ -1273,16 +1358,17 @@ final class SphereFormulaCodec {
 
     /** Hit/miss flag (context: last three outcomes) plus a shared table for non-zero corrections. */
     private static byte[] encodeFlagged(byte[] input, int offset, int length, Model model) {
-        boolean period = startsAtZero(model);
-        if (!period && model.seed() != Byte.toUnsignedInt(input[offset])) {
+        int historyBytes = historyBytes(model);
+        if (historyBytes > 0 && model.seed() != Byte.toUnsignedInt(input[offset])
+                || historyBytes > 1 && model.seed2() != Byte.toUnsignedInt(input[offset + 1])) {
             return null;
         }
         ArithmeticEncoder encoder = new ArithmeticEncoder();
         FrequencyTable[] flags = createTables(FLAG_CONTEXTS, 2);
         FrequencyTable values = new FrequencyTable(SYMBOLS - 1);
         int history = 0;
-        int previous = model.seed();
-        for (int position = period ? 0 : 1; position < length; position++) {
+        int previous = historyBytes > 1 ? model.seed2() : model.seed();
+        for (int position = historyBytes; position < length; position++) {
             int predicted = flaggedPrediction(model, input, offset, position, previous);
             int actual = Byte.toUnsignedInt(input[offset + position]);
             int residual = (actual - predicted) & 0xFF;
@@ -1304,16 +1390,19 @@ final class SphereFormulaCodec {
             Model model,
             byte[] residual
     ) {
-        boolean period = startsAtZero(model);
+        int historyBytes = historyBytes(model);
         ArithmeticDecoder decoder = new ArithmeticDecoder(residual);
         FrequencyTable[] flags = createTables(FLAG_CONTEXTS, 2);
         FrequencyTable values = new FrequencyTable(SYMBOLS - 1);
         int history = 0;
-        int previous = model.seed();
-        if (!period) {
+        int previous = historyBytes > 1 ? model.seed2() : model.seed();
+        if (historyBytes > 1) {
+            output[offset] = (byte) model.seed();
+            output[offset + 1] = (byte) model.seed2();
+        } else if (historyBytes == 1) {
             output[offset] = (byte) previous;
         }
-        for (int position = period ? 0 : 1; position < length; position++) {
+        for (int position = historyBytes; position < length; position++) {
             int predicted = flaggedPrediction(model, output, offset, position, previous);
             int miss = decoder.decode(flags[history]);
             int correction = miss == 0 ? 0 : decoder.decode(values) + 1;
@@ -1384,14 +1473,15 @@ final class SphereFormulaCodec {
     }
 
     private static byte[] encodeContextual(byte[] input, int offset, int length, Model model) {
-        boolean period = startsAtZero(model);
-        if (!period && model.seed() != Byte.toUnsignedInt(input[offset])) {
+        int historyBytes = historyBytes(model);
+        if (historyBytes > 0 && model.seed() != Byte.toUnsignedInt(input[offset])
+                || historyBytes > 1 && model.seed2() != Byte.toUnsignedInt(input[offset + 1])) {
             return null;
         }
         ArithmeticEncoder encoder = new ArithmeticEncoder();
         ContextualState state = new ContextualState(model);
-        int previous = model.seed();
-        for (int position = period ? 0 : 1; position < length; position++) {
+        int previous = historyBytes > 1 ? model.seed2() : model.seed();
+        for (int position = historyBytes; position < length; position++) {
             int predicted = flaggedPrediction(model, input, offset, position, previous);
             int actual = Byte.toUnsignedInt(input[offset + position]);
             int residual = (actual - predicted) & 0xFF;
@@ -1412,14 +1502,17 @@ final class SphereFormulaCodec {
             Model model,
             byte[] residual
     ) {
-        boolean period = startsAtZero(model);
+        int historyBytes = historyBytes(model);
         ArithmeticDecoder decoder = new ArithmeticDecoder(residual);
         ContextualState state = new ContextualState(model);
-        int previous = model.seed();
-        if (!period) {
+        int previous = historyBytes > 1 ? model.seed2() : model.seed();
+        if (historyBytes > 1) {
+            output[offset] = (byte) model.seed();
+            output[offset + 1] = (byte) model.seed2();
+        } else if (historyBytes == 1) {
             output[offset] = (byte) previous;
         }
-        for (int position = period ? 0 : 1; position < length; position++) {
+        for (int position = historyBytes; position < length; position++) {
             int predicted = flaggedPrediction(model, output, offset, position, previous);
             int miss = decoder.decode(state.flagTable(position));
             int correction = miss == 0 ? 0 : decoder.decode(state.valueTable()) + 1;
@@ -1523,6 +1616,7 @@ final class SphereFormulaCodec {
             case FAMILY_ORBIT_GLOBAL -> "orbit-global";
             case FAMILY_LAG -> "lag";
             case FAMILY_SINE -> "sine";
+            case FAMILY_AR2 -> "ar2";
             default -> "unknown-" + family;
         };
     }
@@ -1555,6 +1649,8 @@ final class SphereFormulaCodec {
                     "a=" + model.a() + "; b=" + model.b() + "; seed=" + model.seed();
             case FAMILY_PERIOD -> "p=" + model.template().length;
             case FAMILY_LAG -> "lag=" + model.a();
+            case FAMILY_AR2 -> "a1=" + model.a() + "; a2=" + model.c() + "; b=" + model.b()
+                    + "; seeds=" + model.seed() + "," + model.seed2();
             case FAMILY_SINE -> {
                 java.nio.ByteBuffer buffer = java.nio.ByteBuffer.wrap(model.template());
                 double amplitude = Math.hypot(buffer.getDouble(8), buffer.getDouble(16));
@@ -1694,6 +1790,22 @@ final class SphereFormulaCodec {
                     previous = actual;
                 }
             }
+            case FAMILY_AR2 -> {
+                for (int position = 2; position < length; position++) {
+                    int previous = Byte.toUnsignedInt(input[offset + position - 1]);
+                    int predicted = flaggedPrediction(model, input, offset, position, previous);
+                    int residual = (Byte.toUnsignedInt(input[offset + position]) - predicted) & 0xFF;
+                    residuals[residual]++;
+                    observations++;
+                    if (residual == 0) {
+                        exact++;
+                        zeros++;
+                        outcomes[position] = 1;
+                    } else {
+                        outcomes[position] = 2;
+                    }
+                }
+            }
             case FAMILY_LAG, FAMILY_SINE -> {
                 for (int position = 0; position < length; position++) {
                     int predicted = flaggedPrediction(model, input, offset, position, 0);
@@ -1811,8 +1923,14 @@ final class SphereFormulaCodec {
             int b,
             int seed,
             int[] quaternion,
-            byte[] template
+            byte[] template,
+            int c,
+            int seed2
     ) {
+        private Model(int family, int a, int b, int seed, int[] quaternion, byte[] template) {
+            this(family, a, b, seed, quaternion, template, 0, 0);
+        }
+
         private Model {
             quaternion = quaternion == null ? null : quaternion.clone();
             template = template == null ? null : template.clone();

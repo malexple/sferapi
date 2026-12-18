@@ -26,7 +26,7 @@ class SphereFormulaCorpusTest {
                     .sorted()
                     .toList();
         }
-        assertTrue(files.size() >= 22, "17 original and at least 5 procedural files are expected");
+        assertTrue(files.size() >= 23, "17 original and at least 6 procedural files are expected");
 
         for (Path file : files) {
             byte[] original = Files.readAllBytes(file);

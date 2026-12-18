@@ -24,6 +24,10 @@ final class SphereFormulaCodec {
     private static final int FAMILY_ORBIT_GLOBAL = 7;
     private static final int RESIDUAL_ZERO = 0;
     private static final int RESIDUAL_ARITHMETIC = 1;
+    private static final int RESIDUAL_FLAGGED = 2;
+    private static final int FLAG_CONTEXTS = 8;
+    private static final int RESIDUAL_CONTEXTUAL = 3;
+    private static final int CORRECTION_CLASSES = 8;
     private static final int SYMBOLS = SphereRouteTransform.SYMBOL_COUNT;
     private static final int INITIAL_CONTEXT = SYMBOLS;
     private static final int LCG_VERIFY_VALUES = 26;
@@ -117,7 +121,8 @@ final class SphereFormulaCodec {
             int family = input.readUnsignedByte();
             Model model = readModel(input, family, length);
             int residualKind = input.readUnsignedByte();
-            if (residualKind != RESIDUAL_ZERO && residualKind != RESIDUAL_ARITHMETIC) {
+            if (residualKind < RESIDUAL_ZERO || residualKind > RESIDUAL_CONTEXTUAL
+                    || residualKind >= RESIDUAL_FLAGGED && !isFlaggedFamily(family)) {
                 throw new IOException("Unknown formula residual coding");
             }
             if (family == FAMILY_RANKS && residualKind == RESIDUAL_ZERO) {
@@ -128,7 +133,7 @@ final class SphereFormulaCodec {
                 orbitInitial = input.readUnsignedByte();
             }
             byte[] residual = null;
-            if (residualKind == RESIDUAL_ARITHMETIC) {
+            if (residualKind != RESIDUAL_ZERO) {
                 int residualLength = readVarInt(input);
                 if (residualLength <= 0 || residualLength > input.available()) {
                     throw new IOException("Invalid formula residual length");
@@ -169,19 +174,33 @@ final class SphereFormulaCodec {
         Residual residual = knownZero
                 ? new Residual(new byte[0], true)
                 : encodeResidual(input, offset, length, model, geometry);
+        int residualKind = residual.zero() ? RESIDUAL_ZERO : RESIDUAL_ARITHMETIC;
+        byte[] residualBytes = residual.bytes();
+        if (!residual.zero() && isFlaggedFamily(model.family())) {
+            byte[] flagged = encodeFlagged(input, offset, length, model);
+            if (flagged != null && flagged.length < residualBytes.length) {
+                residualKind = RESIDUAL_FLAGGED;
+                residualBytes = flagged;
+            }
+            byte[] contextual = encodeContextual(input, offset, length, model);
+            if (contextual != null && contextual.length < residualBytes.length) {
+                residualKind = RESIDUAL_CONTEXTUAL;
+                residualBytes = contextual;
+            }
+        }
         try {
-            ByteArrayOutputStream bytes = new ByteArrayOutputStream(residual.bytes().length + 24);
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream(residualBytes.length + 24);
             DataOutputStream output = new DataOutputStream(bytes);
             writeVarInt(bytes, length);
             output.writeByte(model.family());
             writeModel(output, model);
-            output.writeByte(residual.zero() ? RESIDUAL_ZERO : RESIDUAL_ARITHMETIC);
+            output.writeByte(residualKind);
             if (isOrbit(model.family()) && residual.zero()) {
                 output.writeByte(Byte.toUnsignedInt(input[offset]));
             }
             if (!residual.zero()) {
-                writeVarInt(bytes, residual.bytes().length);
-                output.write(residual.bytes());
+                writeVarInt(bytes, residualBytes.length);
+                output.write(residualBytes);
             }
             output.flush();
             return bytes.toByteArray();
@@ -611,6 +630,14 @@ final class SphereFormulaCodec {
             int orbitInitial,
             SphereFixedGeometry.Geometry geometry
     ) throws IOException {
+        if (residualKind == RESIDUAL_FLAGGED) {
+            decodeFlagged(output, offset, length, model, residual);
+            return;
+        }
+        if (residualKind == RESIDUAL_CONTEXTUAL) {
+            decodeContextual(output, offset, length, model, residual);
+            return;
+        }
         boolean zero = residualKind == RESIDUAL_ZERO;
         switch (model.family()) {
             case FAMILY_RANKS -> decodeRanks(output, offset, length, residual, geometry);
@@ -873,6 +900,177 @@ final class SphereFormulaCodec {
     private static void requireEvenLcgBlock(int length) {
         if ((length & 1) != 0) {
             throw new IllegalArgumentException("LCG16 requires an even block");
+        }
+    }
+
+    private static boolean isFlaggedFamily(int family) {
+        return family == FAMILY_LCG8 || family == FAMILY_PERIOD || family == FAMILY_LINEAR;
+    }
+
+    private static int flaggedPrediction(Model model, int position, int previous) {
+        if (model.family() == FAMILY_PERIOD) {
+            byte[] template = model.template();
+            return Byte.toUnsignedInt(template[position % template.length]);
+        }
+        return (model.a() * previous + model.b()) & 0xFF;
+    }
+
+    /** Hit/miss flag (context: last three outcomes) plus a shared table for non-zero corrections. */
+    private static byte[] encodeFlagged(byte[] input, int offset, int length, Model model) {
+        boolean period = model.family() == FAMILY_PERIOD;
+        if (!period && model.seed() != Byte.toUnsignedInt(input[offset])) {
+            return null;
+        }
+        ArithmeticEncoder encoder = new ArithmeticEncoder();
+        FrequencyTable[] flags = createTables(FLAG_CONTEXTS, 2);
+        FrequencyTable values = new FrequencyTable(SYMBOLS - 1);
+        int history = 0;
+        int previous = model.seed();
+        for (int position = period ? 0 : 1; position < length; position++) {
+            int predicted = flaggedPrediction(model, position, previous);
+            int actual = Byte.toUnsignedInt(input[offset + position]);
+            int residual = (actual - predicted) & 0xFF;
+            int miss = residual == 0 ? 0 : 1;
+            encoder.encode(flags[history], miss);
+            if (miss == 1) {
+                encoder.encode(values, residual - 1);
+            }
+            history = ((history << 1) | miss) & (FLAG_CONTEXTS - 1);
+            previous = actual;
+        }
+        return encoder.finish();
+    }
+
+    private static void decodeFlagged(
+            byte[] output,
+            int offset,
+            int length,
+            Model model,
+            byte[] residual
+    ) {
+        boolean period = model.family() == FAMILY_PERIOD;
+        ArithmeticDecoder decoder = new ArithmeticDecoder(residual);
+        FrequencyTable[] flags = createTables(FLAG_CONTEXTS, 2);
+        FrequencyTable values = new FrequencyTable(SYMBOLS - 1);
+        int history = 0;
+        int previous = model.seed();
+        if (!period) {
+            output[offset] = (byte) previous;
+        }
+        for (int position = period ? 0 : 1; position < length; position++) {
+            int predicted = flaggedPrediction(model, position, previous);
+            int miss = decoder.decode(flags[history]);
+            int correction = miss == 0 ? 0 : decoder.decode(values) + 1;
+            int actual = (predicted + correction) & 0xFF;
+            output[offset + position] = (byte) actual;
+            history = ((history << 1) | miss) & (FLAG_CONTEXTS - 1);
+            previous = actual;
+        }
+    }
+
+    private static int correctionClass(int residual) {
+        int signed = (byte) residual;
+        if (signed == 0) {
+            return 0;
+        }
+        if (signed == 1) {
+            return 1;
+        }
+        if (signed == -1) {
+            return 2;
+        }
+        if (signed >= 2 && signed <= 3) {
+            return 3;
+        }
+        if (signed <= -2 && signed >= -3) {
+            return 4;
+        }
+        if (signed >= 4 && signed <= 15) {
+            return 5;
+        }
+        if (signed <= -4 && signed >= -15) {
+            return 6;
+        }
+        return 7;
+    }
+
+    /** Shared encoder/decoder state: phase context for PERIOD, previous-correction class otherwise. */
+    private static final class ContextualState {
+        private final boolean period;
+        private final int periodLength;
+        private final FrequencyTable[] flags;
+        private final FrequencyTable[] values;
+        private int history;
+        private int previousMiss;
+        private int valueClass;
+
+        private ContextualState(Model model) {
+            period = model.family() == FAMILY_PERIOD;
+            periodLength = period ? model.template().length : 1;
+            flags = createTables(period ? periodLength * 2 : FLAG_CONTEXTS, 2);
+            values = createTables(period ? 1 : CORRECTION_CLASSES, SYMBOLS - 1);
+        }
+
+        private FrequencyTable flagTable(int position) {
+            return period ? flags[(position % periodLength) * 2 + previousMiss] : flags[history];
+        }
+
+        private FrequencyTable valueTable() {
+            return values[period ? 0 : valueClass];
+        }
+
+        private void advance(int residual) {
+            int miss = residual == 0 ? 0 : 1;
+            history = ((history << 1) | miss) & (FLAG_CONTEXTS - 1);
+            previousMiss = miss;
+            valueClass = correctionClass(residual);
+        }
+    }
+
+    private static byte[] encodeContextual(byte[] input, int offset, int length, Model model) {
+        boolean period = model.family() == FAMILY_PERIOD;
+        if (!period && model.seed() != Byte.toUnsignedInt(input[offset])) {
+            return null;
+        }
+        ArithmeticEncoder encoder = new ArithmeticEncoder();
+        ContextualState state = new ContextualState(model);
+        int previous = model.seed();
+        for (int position = period ? 0 : 1; position < length; position++) {
+            int predicted = flaggedPrediction(model, position, previous);
+            int actual = Byte.toUnsignedInt(input[offset + position]);
+            int residual = (actual - predicted) & 0xFF;
+            encoder.encode(state.flagTable(position), residual == 0 ? 0 : 1);
+            if (residual != 0) {
+                encoder.encode(state.valueTable(), residual - 1);
+            }
+            state.advance(residual);
+            previous = actual;
+        }
+        return encoder.finish();
+    }
+
+    private static void decodeContextual(
+            byte[] output,
+            int offset,
+            int length,
+            Model model,
+            byte[] residual
+    ) {
+        boolean period = model.family() == FAMILY_PERIOD;
+        ArithmeticDecoder decoder = new ArithmeticDecoder(residual);
+        ContextualState state = new ContextualState(model);
+        int previous = model.seed();
+        if (!period) {
+            output[offset] = (byte) previous;
+        }
+        for (int position = period ? 0 : 1; position < length; position++) {
+            int predicted = flaggedPrediction(model, position, previous);
+            int miss = decoder.decode(state.flagTable(position));
+            int correction = miss == 0 ? 0 : decoder.decode(state.valueTable()) + 1;
+            int actual = (predicted + correction) & 0xFF;
+            output[offset + position] = (byte) actual;
+            state.advance(correction);
+            previous = actual;
         }
     }
 

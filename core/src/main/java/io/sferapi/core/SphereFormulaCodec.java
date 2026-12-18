@@ -960,7 +960,7 @@ final class SphereFormulaCodec {
             case FAMILY_AR2 -> {
                 int a1 = input.readShort();
                 int a2 = input.readShort();
-                int bias = input.readShort();
+                int bias = readSignedVarInt(input);
                 int seed = input.readUnsignedByte();
                 int seed2 = input.readUnsignedByte();
                 yield new Model(family, a1, bias, seed, null, null, a2, seed2);
@@ -1009,7 +1009,7 @@ final class SphereFormulaCodec {
             case FAMILY_AR2 -> {
                 output.writeShort(model.a());
                 output.writeShort(model.c());
-                output.writeShort(model.b());
+                writeSignedVarInt(output, model.b());
                 output.writeByte(model.seed());
                 output.writeByte(model.seed2());
             }
@@ -1319,6 +1319,15 @@ final class SphereFormulaCodec {
     private static boolean isFlaggedFamily(int family) {
         return family == FAMILY_LCG8 || family == FAMILY_PERIOD || family == FAMILY_LINEAR
                 || family == FAMILY_LAG || family == FAMILY_SINE || family == FAMILY_AR2;
+    }
+
+    private static void writeSignedVarInt(DataOutputStream output, int value) throws IOException {
+        writeVarInt(output, (value << 1) ^ (value >> 31));
+    }
+
+    private static int readSignedVarInt(DataInputStream input) throws IOException {
+        int raw = readVarInt(input);
+        return (raw >>> 1) ^ -(raw & 1);
     }
 
     private static int ar2Prediction(Model model, int previous, int previous2) {

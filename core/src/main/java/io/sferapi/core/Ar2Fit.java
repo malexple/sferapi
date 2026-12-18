@@ -4,6 +4,7 @@ package io.sferapi.core;
 final class Ar2Fit {
     private static final int MAXIMUM_SAMPLES = 8192;
     private static final int SCALE = 16_384;
+    private static final int MAXIMUM_BIAS = 255 * SCALE;
 
     private Ar2Fit() {
     }
@@ -34,15 +35,32 @@ final class Ar2Fit {
         if (solution == null) {
             return null;
         }
-        int[] quantized = new int[3];
-        for (int index = 0; index < 3; index++) {
-            if (!Double.isFinite(solution[index])) {
+        for (double value : solution) {
+            if (!Double.isFinite(value)) {
                 return null;
             }
-            quantized[index] = (int) Math.max(Short.MIN_VALUE,
-                    Math.min(Short.MAX_VALUE, Math.round(solution[index] * SCALE)));
         }
-        return quantized;
+        int a1 = clampShort(Math.round(solution[0] * SCALE));
+        int a2 = clampShort(Math.round(solution[1] * SCALE));
+        int bias = refitBias(input, offset, length, samples, (double) a1 / SCALE, (double) a2 / SCALE);
+        return new int[] {a1, a2, bias};
+    }
+
+    private static int clampShort(long value) {
+        return (int) Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, value));
+    }
+
+    /** Intercept after coefficient quantisation, mean(x[n] - a1*x[n-1] - a2*x[n-2]) in Q14, up to +/-255. */
+    private static int refitBias(byte[] input, int offset, int length, int samples, double a1, double a2) {
+        double sum = 0.0;
+        for (int sample = 0; sample < samples; sample++) {
+            int position = 2 + (samples == 1 ? 0 : (int) ((long) sample * (length - 3) / (samples - 1)));
+            sum += Byte.toUnsignedInt(input[offset + position])
+                    - a1 * Byte.toUnsignedInt(input[offset + position - 1])
+                    - a2 * Byte.toUnsignedInt(input[offset + position - 2]);
+        }
+        long scaled = Math.round(sum / samples * SCALE);
+        return (int) Math.max(-MAXIMUM_BIAS, Math.min(MAXIMUM_BIAS, scaled));
     }
 
     /** Harmonic errors-in-variables candidate: a1=2*cos(omega), a2=-1. */
@@ -85,8 +103,8 @@ final class Ar2Fit {
                     + Byte.toUnsignedInt(input[offset + position - 2]);
         }
         bias /= residualSamples;
-        int quantizedBias = (int) Math.max(Short.MIN_VALUE,
-                Math.min(Short.MAX_VALUE, Math.round(bias * SCALE)));
+        int quantizedBias = (int) Math.max(-MAXIMUM_BIAS,
+                Math.min(MAXIMUM_BIAS, Math.round(bias * SCALE)));
         return new int[] {a1, -SCALE, quantizedBias};
     }
 

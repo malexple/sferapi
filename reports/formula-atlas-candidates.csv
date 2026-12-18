@@ -222,7 +222,8 @@ file,block,offset,length,family_id,family,residual_kind,residual,parameters,para
 "procedural/random-256k.bin",3,196608,65536,5,"linear",2,"flagged","a=232; b=17; seed=180",3,65904,65915,false
 "procedural/random-256k.bin",3,196608,65536,5,"linear",2,"flagged","a=226; b=83; seed=180",3,65909,65920,false
 "procedural/random-256k.bin",3,196608,65536,0,"ranks",1,"arithmetic","—",0,72455,72463,false
-"procedural/sine-noise.bin",0,0,65536,5,"linear",3,"contextual","a=1; b=0; seed=126",3,21565,21576,true
+"procedural/sine-noise.bin",0,0,65536,9,"sine",2,"flagged","c=127.002; A=100.010; period=502.655",32,13284,13323,true
+"procedural/sine-noise.bin",0,0,65536,5,"linear",3,"contextual","a=1; b=0; seed=126",3,21565,21576,false
 "procedural/sine-noise.bin",0,0,65536,5,"linear",1,"arithmetic","a=129; b=128; seed=126",3,25347,25358,false
 "procedural/sine-noise.bin",0,0,65536,5,"linear",1,"arithmetic","a=193; b=192; seed=126",3,25347,25358,false
 "procedural/sine-noise.bin",0,0,65536,5,"linear",1,"arithmetic","a=65; b=64; seed=126",3,25347,25358,false
@@ -230,7 +231,8 @@ file,block,offset,length,family_id,family,residual_kind,residual,parameters,para
 "procedural/sine-noise.bin",0,0,65536,4,"period",2,"flagged","p=1005",1007,38030,39045,false
 "procedural/sine-noise.bin",0,0,65536,4,"period",1,"arithmetic","p=503",505,47324,47837,false
 "procedural/sine-noise.bin",0,0,65536,4,"period",1,"arithmetic","p=502",504,53325,53837,false
-"procedural/sine-noise.bin",1,65536,65536,5,"linear",3,"contextual","a=1; b=0; seed=195",3,21542,21553,true
+"procedural/sine-noise.bin",1,65536,65536,9,"sine",2,"flagged","c=126.999; A=100.016; period=502.655",32,13358,13397,true
+"procedural/sine-noise.bin",1,65536,65536,5,"linear",3,"contextual","a=1; b=0; seed=195",3,21542,21553,false
 "procedural/sine-noise.bin",1,65536,65536,5,"linear",1,"arithmetic","a=129; b=0; seed=195",3,25335,25346,false
 "procedural/sine-noise.bin",1,65536,65536,5,"linear",1,"arithmetic","a=193; b=129; seed=195",3,25335,25346,false
 "procedural/sine-noise.bin",1,65536,65536,5,"linear",1,"arithmetic","a=65; b=129; seed=195",3,25335,25346,false
@@ -238,14 +240,16 @@ file,block,offset,length,family_id,family,residual_kind,residual,parameters,para
 "procedural/sine-noise.bin",1,65536,65536,4,"period",2,"flagged","p=1005",1007,38447,39462,false
 "procedural/sine-noise.bin",1,65536,65536,4,"period",1,"arithmetic","p=503",505,47274,47787,false
 "procedural/sine-noise.bin",1,65536,65536,4,"period",2,"flagged","p=1",2,61004,61014,false
-"procedural/sine-noise.bin",2,131072,65536,5,"linear",3,"contextual","a=1; b=0; seed=26",3,21532,21543,true
+"procedural/sine-noise.bin",2,131072,65536,9,"sine",2,"flagged","c=126.998; A=100.004; period=502.655",32,13280,13319,true
+"procedural/sine-noise.bin",2,131072,65536,5,"linear",3,"contextual","a=1; b=0; seed=26",3,21532,21543,false
 "procedural/sine-noise.bin",2,131072,65536,5,"linear",1,"arithmetic","a=129; b=128; seed=26",3,25318,25329,false
 "procedural/sine-noise.bin",2,131072,65536,5,"linear",1,"arithmetic","a=193; b=192; seed=26",3,25319,25330,false
 "procedural/sine-noise.bin",2,131072,65536,5,"linear",1,"arithmetic","a=65; b=64; seed=26",3,25319,25330,false
 "procedural/sine-noise.bin",2,131072,65536,0,"ranks",1,"arithmetic","—",0,28051,28059,false
 "procedural/sine-noise.bin",2,131072,65536,4,"period",2,"flagged","p=1005",1007,38215,39230,false
 "procedural/sine-noise.bin",2,131072,65536,4,"period",1,"arithmetic","p=503",505,47297,47810,false
-"procedural/sine-noise.bin",3,196608,65536,5,"linear",3,"contextual","a=1; b=0; seed=203",3,21499,21510,true
+"procedural/sine-noise.bin",3,196608,65536,9,"sine",2,"flagged","c=127.001; A=100.001; period=502.655",32,13210,13249,true
+"procedural/sine-noise.bin",3,196608,65536,5,"linear",3,"contextual","a=1; b=0; seed=203",3,21499,21510,false
 "procedural/sine-noise.bin",3,196608,65536,5,"linear",1,"arithmetic","a=129; b=128; seed=203",3,25283,25294,false
 "procedural/sine-noise.bin",3,196608,65536,5,"linear",1,"arithmetic","a=193; b=192; seed=203",3,25283,25294,false
 "procedural/sine-noise.bin",3,196608,65536,5,"linear",1,"arithmetic","a=65; b=64; seed=203",3,25283,25294,false

@@ -1,6 +1,6 @@
 # SferaPi formula atlas
 
-Сформирован: 2026-12-18T05:03:53.781377200Z
+Сформирован: 2026-12-18T05:27:38.699742300Z
 
 Размеры включают параметры, остаток и 28-байтовый SPAR-контейнер. Hit — точное геометрическое/числовое предсказание; zero — нулевой MTF-ранг или нулевой остаток. H0(residual) — эмпирическая энтропия гистограммы, а не фактический размер арифметического потока.
 
@@ -426,7 +426,7 @@
 |linear|flagged|a=31; b=181; seed=180|3|65901|65912|no|
 |linear|flagged|a=232; b=17; seed=180|3|65904|65915|no|
 
-|procedural/sine-noise.bin|262144|0|4|86211|12|86138|linear|
+|procedural/sine-noise.bin|262144|0|4|53317|128|53132|sine|
 
 ## procedural/sine-noise.bin
 
@@ -436,45 +436,45 @@
 
 | # | Offset | Bytes | Family | Residual | Parameters | Param B | Residual B | Total B | Hit % | Zero % | Mean rank | H0 B/byte |
 |---:|---:|---:|---|---|---|---:|---:|---:|---:|---:|---:|---:|
-|0|0|65536|linear|contextual|a=1; b=0; seed=126|3|21565|21576|24.41|24.41|—|2.6283|
+|0|0|65536|sine|flagged|c=127.002; A=100.010; period=502.655|32|13284|13323|33.20|33.20|—|1.6067|
 
 Лучшие альтернативы блока 0 (полный CSV содержит всех кандидатов):
 
 | Family | Residual | Parameters | Param B | Residual B | Total B | Selected |
 |---|---|---|---:|---:|---:|---|
-|linear|contextual|a=1; b=0; seed=126|3|21565|21576|yes|
+|sine|flagged|c=127.002; A=100.010; period=502.655|32|13284|13323|yes|
+|linear|contextual|a=1; b=0; seed=126|3|21565|21576|no|
 |linear|arithmetic|a=129; b=128; seed=126|3|25347|25358|no|
-|linear|arithmetic|a=193; b=192; seed=126|3|25347|25358|no|
 
-|1|65536|65536|linear|contextual|a=1; b=0; seed=195|3|21542|21553|24.31|24.31|—|2.6278|
+|1|65536|65536|sine|flagged|c=126.999; A=100.016; period=502.655|32|13358|13397|33.42|33.42|—|1.6157|
 
 Лучшие альтернативы блока 1 (полный CSV содержит всех кандидатов):
 
 | Family | Residual | Parameters | Param B | Residual B | Total B | Selected |
 |---|---|---|---:|---:|---:|---|
-|linear|contextual|a=1; b=0; seed=195|3|21542|21553|yes|
+|sine|flagged|c=126.999; A=100.016; period=502.655|32|13358|13397|yes|
+|linear|contextual|a=1; b=0; seed=195|3|21542|21553|no|
 |linear|arithmetic|a=129; b=0; seed=195|3|25335|25346|no|
-|linear|arithmetic|a=193; b=129; seed=195|3|25335|25346|no|
 
-|2|131072|65536|linear|contextual|a=1; b=0; seed=26|3|21532|21543|24.82|24.82|—|2.6263|
+|2|131072|65536|sine|flagged|c=126.998; A=100.004; period=502.655|32|13280|13319|33.51|33.51|—|1.6066|
 
 Лучшие альтернативы блока 2 (полный CSV содержит всех кандидатов):
 
 | Family | Residual | Parameters | Param B | Residual B | Total B | Selected |
 |---|---|---|---:|---:|---:|---|
-|linear|contextual|a=1; b=0; seed=26|3|21532|21543|yes|
+|sine|flagged|c=126.998; A=100.004; period=502.655|32|13280|13319|yes|
+|linear|contextual|a=1; b=0; seed=26|3|21532|21543|no|
 |linear|arithmetic|a=129; b=128; seed=26|3|25318|25329|no|
-|linear|arithmetic|a=193; b=192; seed=26|3|25319|25330|no|
 
-|3|196608|65536|linear|contextual|a=1; b=0; seed=203|3|21499|21510|24.38|24.38|—|2.6212|
+|3|196608|65536|sine|flagged|c=127.001; A=100.001; period=502.655|32|13210|13249|33.53|33.53|—|1.5979|
 
 Лучшие альтернативы блока 3 (полный CSV содержит всех кандидатов):
 
 | Family | Residual | Parameters | Param B | Residual B | Total B | Selected |
 |---|---|---|---:|---:|---:|---|
-|linear|contextual|a=1; b=0; seed=203|3|21499|21510|yes|
+|sine|flagged|c=127.001; A=100.001; period=502.655|32|13210|13249|yes|
+|linear|contextual|a=1; b=0; seed=203|3|21499|21510|no|
 |linear|arithmetic|a=129; b=128; seed=203|3|25283|25294|no|
-|linear|arithmetic|a=193; b=192; seed=203|3|25283|25294|no|
 
 |procedural/sphere-orbit.bin|131072|0|1|10609|8|10565|orbit-global|
 

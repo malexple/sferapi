@@ -25,6 +25,7 @@ final class SphereFormulaCodec {
     private static final int FAMILY_ORBIT_SHARED = 6;
     private static final int FAMILY_ORBIT_GLOBAL = 7;
     private static final int FAMILY_LAG = 8;
+    private static final int FAMILY_SINE = 9;
     private static final int RESIDUAL_ZERO = 0;
     private static final int RESIDUAL_ARITHMETIC = 1;
     private static final int RESIDUAL_FLAGGED = 2;
@@ -43,6 +44,11 @@ final class SphereFormulaCodec {
     private static final int LAG_HASH_BITS = 18;
     private static final int LAG_SAMPLE_STEP = 17;
     private static final int LAG_MINIMUM_BLOCK = 4096;
+    private static final int SINE_MINIMUM_BLOCK = 4096;
+    private static final int SINE_COARSE_WINDOW = 4096;
+    private static final int SINE_REFINE_STEPS = 30;
+    private static final int SINE_PARAMETER_BYTES = 32;
+    private static final double SINE_MAXIMUM_RMSE = 6.0;
     private static final double LOG_2 = 0.6931471805599453;
     private static final Model RANKS = new Model(FAMILY_RANKS, 0, 0, 0, null, null);
 
@@ -240,6 +246,7 @@ final class SphereFormulaCodec {
         models.addAll(fitLcg(input, offset, length, 16));
         models.addAll(fitPeriods(input, offset, length));
         models.addAll(fitLags(input, offset, length));
+        models.addAll(fitSines(input, offset, length));
         models.addAll(fitLinear(input, offset, length));
         return models;
     }
@@ -592,7 +599,7 @@ final class SphereFormulaCodec {
                     previous = actual;
                 }
             }
-            case FAMILY_LAG -> {
+            case FAMILY_LAG, FAMILY_SINE -> {
                 FrequencyTable[] tables = createTables(SYMBOLS, SYMBOLS);
                 for (int position = 0; position < length; position++) {
                     int predicted = flaggedPrediction(model, input, offset, position, 0);
@@ -668,7 +675,7 @@ final class SphereFormulaCodec {
                 }
                 return true;
             }
-            case FAMILY_LAG -> {
+            case FAMILY_LAG, FAMILY_SINE -> {
                 for (int position = 0; position < length; position++) {
                     if (flaggedPrediction(model, input, offset, position, 0)
                             != Byte.toUnsignedInt(input[offset + position])) {
@@ -710,7 +717,7 @@ final class SphereFormulaCodec {
             case FAMILY_LCG16 -> decodeLcg16(output, offset, length, model, residual, zero);
             case FAMILY_PERIOD -> decodePeriod(output, offset, length, model, residual, zero);
             case FAMILY_LINEAR -> decodeLinear(output, offset, length, model, residual, zero);
-            case FAMILY_LAG -> decodeLag(output, offset, length, model, residual, zero);
+            case FAMILY_LAG, FAMILY_SINE -> decodeLag(output, offset, length, model, residual, zero);
             default -> throw new IOException("Unknown formula family");
         }
     }
@@ -913,6 +920,13 @@ final class SphereFormulaCodec {
             }
             case FAMILY_LINEAR -> new Model(family, input.readUnsignedByte(), input.readUnsignedByte(),
                     input.readUnsignedByte(), null, null);
+            case FAMILY_SINE -> {
+                byte[] raw = input.readNBytes(SINE_PARAMETER_BYTES);
+                if (raw.length != SINE_PARAMETER_BYTES) {
+                    throw new EOFException("Truncated sine parameters");
+                }
+                yield new Model(family, 0, 0, 0, null, raw);
+            }
             case FAMILY_LAG -> {
                 int lag = readVarInt(input);
                 if (lag <= 0 || lag > MAXIMUM_LAG) {
@@ -953,6 +967,7 @@ final class SphereFormulaCodec {
                 output.writeByte(model.seed());
             }
             case FAMILY_LAG -> writeVarInt(output, model.a());
+            case FAMILY_SINE -> output.write(model.template());
             default -> throw new IllegalStateException("Unknown formula family");
         }
     }
@@ -975,8 +990,155 @@ final class SphereFormulaCodec {
         }
     }
 
+    private static int sinePrediction(Model model, int index) {
+        java.nio.ByteBuffer buffer = java.nio.ByteBuffer.wrap(model.template());
+        double angle = buffer.getDouble(24) * (double) index;
+        double value = buffer.getDouble(0)
+                + buffer.getDouble(8) * StrictMath.cos(angle)
+                + buffer.getDouble(16) * StrictMath.sin(angle);
+        return (int) (((long) StrictMath.floor(value + 0.5)) & 0xFF);
+    }
+
+    /** Least-squares c + a*cos(wg) + b*sin(wg); returns {c, a, b, squaredError} or null. */
+    private static double[] sineFit(byte[] input, int offset, int count, double omega) {
+        double sc = 0.0;
+        double ss = 0.0;
+        double scc = 0.0;
+        double sss = 0.0;
+        double scs = 0.0;
+        double sx = 0.0;
+        double sxc = 0.0;
+        double sxs = 0.0;
+        double sxx = 0.0;
+        for (int step = 0; step < count; step++) {
+            double angle = omega * (double) (offset + step);
+            double cosine = StrictMath.cos(angle);
+            double sine = StrictMath.sin(angle);
+            double x = Byte.toUnsignedInt(input[offset + step]);
+            sc += cosine;
+            ss += sine;
+            scc += cosine * cosine;
+            sss += sine * sine;
+            scs += cosine * sine;
+            sx += x;
+            sxc += x * cosine;
+            sxs += x * sine;
+            sxx += x * x;
+        }
+        double n = count;
+        double minor = scc * sss - scs * scs;
+        double det = n * minor - sc * (sc * sss - scs * ss) + ss * (sc * scs - scc * ss);
+        if (Math.abs(det) < 1e-6) {
+            return null;
+        }
+        double c = (sx * minor - sc * (sxc * sss - scs * sxs) + ss * (sxc * scs - scc * sxs)) / det;
+        double a = (n * (sxc * sss - scs * sxs) - sx * (sc * sss - scs * ss) + ss * (sc * sxs - sxc * ss)) / det;
+        double b = (n * (scc * sxs - sxc * scs) - sc * (sc * sxs - sxc * ss) + sx * (sc * scs - scc * ss)) / det;
+        double error = sxx - (c * sx + a * sxc + b * sxs);
+        return new double[] {c, a, b, Math.max(0.0, error)};
+    }
+
+    private static double sineError(byte[] input, int offset, int count, double omega) {
+        double[] fit = sineFit(input, offset, count, omega);
+        return fit == null ? Double.POSITIVE_INFINITY : fit[3];
+    }
+
+    private static double refineOmega(byte[] input, int offset, int count, double center, double halfWidth) {
+        final double ratio = 0.6180339887498949;
+        double low = center - halfWidth;
+        double high = center + halfWidth;
+        double left = high - ratio * (high - low);
+        double right = low + ratio * (high - low);
+        double leftError = sineError(input, offset, count, left);
+        double rightError = sineError(input, offset, count, right);
+        for (int step = 0; step < SINE_REFINE_STEPS; step++) {
+            if (leftError < rightError) {
+                high = right;
+                right = left;
+                rightError = leftError;
+                left = high - ratio * (high - low);
+                leftError = sineError(input, offset, count, left);
+            } else {
+                low = left;
+                left = right;
+                leftError = rightError;
+                right = low + ratio * (high - low);
+                rightError = sineError(input, offset, count, right);
+            }
+        }
+        return 0.5 * (low + high);
+    }
+
+    private static List<Model> fitSines(byte[] input, int offset, int length) {
+        if (length < SINE_MINIMUM_BLOCK || length > BLOCK_SIZE) {
+            return List.of();
+        }
+        int window = SINE_COARSE_WINDOW;
+        double mean = 0.0;
+        int smooth = 0;
+        for (int step = 0; step < window; step++) {
+            int value = Byte.toUnsignedInt(input[offset + step]);
+            mean += value;
+            if (step > 0 && Math.abs(value - Byte.toUnsignedInt(input[offset + step - 1])) <= 4) {
+                smooth++;
+            }
+        }
+        mean /= window;
+        if (smooth < window * 0.9) {
+            return List.of();
+        }
+        double[] centered = new double[window];
+        double energy = 0.0;
+        for (int step = 0; step < window; step++) {
+            centered[step] = Byte.toUnsignedInt(input[offset + step]) - mean;
+            energy += centered[step] * centered[step];
+        }
+        if (energy < window * 36.0) {
+            return List.of();
+        }
+        double bestPower = 0.0;
+        double omega = 0.0;
+        for (int index = 6; index <= window; index++) {
+            double candidate = Math.PI * index / window;
+            double coefficient = 2.0 * StrictMath.cos(candidate);
+            double first = 0.0;
+            double second = 0.0;
+            for (int step = 0; step < window; step++) {
+                double current = centered[step] + coefficient * first - second;
+                second = first;
+                first = current;
+            }
+            double power = first * first + second * second - coefficient * first * second;
+            if (power > bestPower) {
+                bestPower = power;
+                omega = candidate;
+            }
+        }
+        if (omega == 0.0 || 2.0 * bestPower < 0.4 * window * energy) {
+            return List.of();
+        }
+        int previousCount = 0;
+        int[] stages = {window, Math.min(length, 4 * window), length};
+        for (int stage = 0; stage < stages.length; stage++) {
+            int count = stages[stage];
+            if (count == previousCount) {
+                continue;
+            }
+            omega = refineOmega(input, offset, count, omega, Math.PI / count);
+            previousCount = count;
+        }
+        double[] fit = sineFit(input, offset, length, omega);
+        if (fit == null || Math.sqrt(fit[3] / length) > SINE_MAXIMUM_RMSE) {
+            return List.of();
+        }
+        byte[] template = java.nio.ByteBuffer.allocate(SINE_PARAMETER_BYTES)
+                .putDouble(fit[0]).putDouble(fit[1]).putDouble(fit[2]).putDouble(omega).array();
+        return List.of(new Model(FAMILY_SINE, 0, 0, 0, null, template));
+    }
+
     private static boolean startsAtZero(Model model) {
-        return model.family() == FAMILY_PERIOD || model.family() == FAMILY_LAG;
+        return model.family() == FAMILY_PERIOD || model.family() == FAMILY_LAG
+                || model.family() == FAMILY_SINE;
     }
 
     private static boolean sharedCandidate(byte[] input, Model model) {
@@ -1088,13 +1250,16 @@ final class SphereFormulaCodec {
 
     private static boolean isFlaggedFamily(int family) {
         return family == FAMILY_LCG8 || family == FAMILY_PERIOD || family == FAMILY_LINEAR
-                || family == FAMILY_LAG;
+                || family == FAMILY_LAG || family == FAMILY_SINE;
     }
 
     private static int flaggedPrediction(Model model, byte[] data, int offset, int position, int previous) {
         if (model.family() == FAMILY_PERIOD) {
             byte[] template = model.template();
             return Byte.toUnsignedInt(template[position % template.length]);
+        }
+        if (model.family() == FAMILY_SINE) {
+            return sinePrediction(model, offset + position);
         }
         if (model.family() == FAMILY_LAG) {
             int index = offset + position;
@@ -1357,6 +1522,7 @@ final class SphereFormulaCodec {
             case FAMILY_ORBIT_SHARED -> "orbit-shared";
             case FAMILY_ORBIT_GLOBAL -> "orbit-global";
             case FAMILY_LAG -> "lag";
+            case FAMILY_SINE -> "sine";
             default -> "unknown-" + family;
         };
     }
@@ -1389,6 +1555,12 @@ final class SphereFormulaCodec {
                     "a=" + model.a() + "; b=" + model.b() + "; seed=" + model.seed();
             case FAMILY_PERIOD -> "p=" + model.template().length;
             case FAMILY_LAG -> "lag=" + model.a();
+            case FAMILY_SINE -> {
+                java.nio.ByteBuffer buffer = java.nio.ByteBuffer.wrap(model.template());
+                double amplitude = Math.hypot(buffer.getDouble(8), buffer.getDouble(16));
+                yield String.format(Locale.ROOT, "c=%.3f; A=%.3f; period=%.3f",
+                        buffer.getDouble(0), amplitude, 2.0 * Math.PI / buffer.getDouble(24));
+            }
             default -> "—";
         };
     }
@@ -1522,7 +1694,7 @@ final class SphereFormulaCodec {
                     previous = actual;
                 }
             }
-            case FAMILY_LAG -> {
+            case FAMILY_LAG, FAMILY_SINE -> {
                 for (int position = 0; position < length; position++) {
                     int predicted = flaggedPrediction(model, input, offset, position, 0);
                     int residual = (Byte.toUnsignedInt(input[offset + position]) - predicted) & 0xFF;

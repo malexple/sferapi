@@ -8,7 +8,9 @@ import java.io.EOFException;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 
 /** Two-part MDL codec: a quantized generator plus an exact arithmetic-coded residual. */
 final class SphereFormulaCodec {
@@ -1072,6 +1074,300 @@ final class SphereFormulaCodec {
             state.advance(correction);
             previous = actual;
         }
+    }
+
+    static FormulaAnalysis analyze(byte[] input, int mapId) throws IOException {
+        byte[] payload = compress(input, mapId);
+        SphereFixedGeometry.Geometry geometry = SphereFixedGeometry.geometry(mapId);
+        DataInputStream stream = new DataInputStream(new ByteArrayInputStream(payload));
+        int blockCount = readVarInt(stream);
+        List<FormulaAnalysis.BlockAnalysis> blocks = new ArrayList<>(blockCount);
+        int offset = 0;
+        for (int index = 0; index < blockCount; index++) {
+            int blockStart = stream.available();
+            int length = readVarInt(stream);
+            int family = stream.readUnsignedByte();
+            int beforeParameters = stream.available();
+            Model model = readModel(stream, family, length);
+            int parameterBytes = beforeParameters - stream.available();
+            int residualKind = stream.readUnsignedByte();
+            if (isOrbit(family) && residualKind == RESIDUAL_ZERO) {
+                stream.readUnsignedByte();
+            }
+            int residualBytes = 0;
+            if (residualKind != RESIDUAL_ZERO) {
+                int declaredLength = readVarInt(stream);
+                residualBytes = declaredLength;
+                stream.skipNBytes(declaredLength);
+            }
+            int totalBytes = blockStart - stream.available();
+            Measurement measurement = measureBlock(input, offset, length, model, geometry);
+            List<FormulaAnalysis.CandidateAnalysis> candidates = analyzeCandidates(
+                    input, offset, length, geometry, family, residualKind, parameterText(model));
+            blocks.add(new FormulaAnalysis.BlockAnalysis(
+                    index, offset, length, family, familyName(family), residualKind,
+                    residualName(residualKind), parameterText(model), parameterBytes, residualBytes, totalBytes,
+                    measurement.observations(), measurement.exactPredictions(), measurement.zeroCorrections(),
+                    measurement.meanRank(), measurement.entropyBits() / length,
+                    measurement.ranks(), measurement.residuals(), measurement.outcomes(), candidates));
+            offset += length;
+        }
+        if (offset != input.length || stream.available() != 0) {
+            throw new IOException("Internal formula analysis did not consume the exact payload");
+        }
+        return new FormulaAnalysis(mapId, input.length, payload.length, blocks);
+    }
+
+    private static List<FormulaAnalysis.CandidateAnalysis> analyzeCandidates(
+            byte[] input,
+            int offset,
+            int length,
+            SphereFixedGeometry.Geometry geometry,
+            int selectedFamily,
+            int selectedResidual,
+            String selectedParameters
+    ) throws IOException {
+        List<Model> models = new ArrayList<>();
+        models.add(RANKS);
+        models.addAll(fitModels(input, offset, length, geometry));
+        List<FormulaAnalysis.CandidateAnalysis> candidates = new ArrayList<>(models.size());
+        for (Model model : models) {
+            byte[] encoded = encodeBlock(input, offset, length, model, geometry, false);
+            DataInputStream stream = new DataInputStream(new ByteArrayInputStream(encoded));
+            readVarInt(stream);
+            int family = stream.readUnsignedByte();
+            int beforeParameters = stream.available();
+            Model parsed = readModel(stream, family, length);
+            int parameterBytes = beforeParameters - stream.available();
+            int residualKind = stream.readUnsignedByte();
+            if (isOrbit(family) && residualKind == RESIDUAL_ZERO) {
+                stream.readUnsignedByte();
+            }
+            int residualBytes = residualKind == RESIDUAL_ZERO ? 0 : readVarInt(stream);
+            boolean selected = family == selectedFamily && residualKind == selectedResidual
+                    && parameterText(parsed).equals(selectedParameters);
+            candidates.add(new FormulaAnalysis.CandidateAnalysis(
+                    family, familyName(family), residualKind, residualName(residualKind),
+                    parameterText(parsed), parameterBytes, residualBytes, encoded.length, selected));
+        }
+        candidates.sort(Comparator.comparingInt(FormulaAnalysis.CandidateAnalysis::totalBytes)
+                .thenComparingInt(FormulaAnalysis.CandidateAnalysis::familyId)
+                .thenComparingInt(FormulaAnalysis.CandidateAnalysis::residualKind)
+                .thenComparing(FormulaAnalysis.CandidateAnalysis::parameters));
+        return candidates;
+    }
+
+    private static String familyName(int family) {
+        return switch (family) {
+            case FAMILY_RANKS -> "ranks";
+            case FAMILY_ORBIT -> "orbit";
+            case FAMILY_LCG8 -> "lcg8";
+            case FAMILY_LCG16 -> "lcg16";
+            case FAMILY_PERIOD -> "period";
+            case FAMILY_LINEAR -> "linear";
+            case FAMILY_ORBIT_SHARED -> "orbit-shared";
+            case FAMILY_ORBIT_GLOBAL -> "orbit-global";
+            default -> "unknown-" + family;
+        };
+    }
+
+    private static String residualName(int residual) {
+        return switch (residual) {
+            case RESIDUAL_ZERO -> "zero";
+            case RESIDUAL_ARITHMETIC -> "arithmetic";
+            case RESIDUAL_FLAGGED -> "flagged";
+            case RESIDUAL_CONTEXTUAL -> "contextual";
+            default -> "unknown-" + residual;
+        };
+    }
+
+    private static String parameterText(Model model) {
+        return switch (model.family()) {
+            case FAMILY_RANKS -> "—";
+            case FAMILY_ORBIT, FAMILY_ORBIT_SHARED, FAMILY_ORBIT_GLOBAL -> {
+                int[] q = model.quaternion();
+                double norm = Math.sqrt(Arrays.stream(q).asDoubleStream().map(value -> value * value).sum());
+                double w = q[0] / norm;
+                double angle = Math.toDegrees(2.0 * Math.acos(Math.max(-1.0, Math.min(1.0, w))));
+                double axisNorm = Math.sqrt((double) q[1] * q[1] + (double) q[2] * q[2]
+                        + (double) q[3] * q[3]);
+                String axis = axisNorm == 0.0 ? "—" : String.format(Locale.ROOT, "[%.3f,%.3f,%.3f]",
+                        q[1] / axisNorm, q[2] / axisNorm, q[3] / axisNorm);
+                yield String.format(Locale.ROOT, "q=%s; angle=%.3f°; axis=%s", Arrays.toString(q), angle, axis);
+            }
+            case FAMILY_LCG8, FAMILY_LCG16, FAMILY_LINEAR ->
+                    "a=" + model.a() + "; b=" + model.b() + "; seed=" + model.seed();
+            case FAMILY_PERIOD -> "p=" + model.template().length;
+            default -> "—";
+        };
+    }
+
+    private static Measurement measureBlock(
+            byte[] input,
+            int offset,
+            int length,
+            Model model,
+            SphereFixedGeometry.Geometry geometry
+    ) {
+        int[] ranks = new int[SYMBOLS];
+        int[] residuals = new int[SYMBOLS];
+        byte[] outcomes = new byte[length];
+        long observations = 0;
+        long exact = 0;
+        long zeros = 0;
+        long rankSum = 0;
+        long rankObservations = 0;
+
+        switch (model.family()) {
+            case FAMILY_RANKS -> {
+                int[][] orders = copyOrders(geometry.initialOrders());
+                int current = -1;
+                for (int position = 0; position < length; position++) {
+                    int actual = Byte.toUnsignedInt(input[offset + position]);
+                    int rank = current < 0 ? actual
+                            : SphereRouteTransform.rankAndPromote(orders[current], actual);
+                    ranks[rank]++;
+                    rankSum += rank;
+                    rankObservations++;
+                    observations++;
+                    if (rank == 0) {
+                        zeros++;
+                    }
+                    current = actual;
+                }
+            }
+            case FAMILY_ORBIT, FAMILY_ORBIT_SHARED, FAMILY_ORBIT_GLOBAL -> {
+                int[][] orders = copyOrders(geometry.initialOrders());
+                int current = Byte.toUnsignedInt(input[offset]);
+                for (int position = 1; position < length; position++) {
+                    int predicted = SphereFixedGeometry.nearest(
+                            model.quaternion(), current, geometry.coordinates());
+                    int actual = Byte.toUnsignedInt(input[offset + position]);
+                    int rank = SphereRouteTransform.rankAndPromote(orders[predicted], actual);
+                    ranks[rank]++;
+                    rankSum += rank;
+                    rankObservations++;
+                    observations++;
+                    if (predicted == actual) {
+                        exact++;
+                        outcomes[position] = 1;
+                    } else {
+                        outcomes[position] = 2;
+                    }
+                    if (rank == 0) {
+                        zeros++;
+                    }
+                    current = actual;
+                }
+            }
+            case FAMILY_LCG8 -> {
+                int previous = model.seed();
+                for (int position = 1; position < length; position++) {
+                    int predicted = (model.a() * previous + model.b()) & 0xFF;
+                    int actual = Byte.toUnsignedInt(input[offset + position]);
+                    int residual = (actual - predicted) & 0xFF;
+                    residuals[residual]++;
+                    observations++;
+                    if (residual == 0) {
+                        exact++;
+                        zeros++;
+                        outcomes[position] = 1;
+                    } else {
+                        outcomes[position] = 2;
+                    }
+                    previous = actual;
+                }
+            }
+            case FAMILY_LCG16 -> {
+                int previous = model.seed();
+                for (int position = 2; position < length; position += 2) {
+                    int predicted = (model.a() * previous + model.b()) & 0xFFFF;
+                    int actual = value(input, offset, position / 2, 16);
+                    int residual = (actual - predicted) & 0xFFFF;
+                    residuals[residual >>> 8]++;
+                    residuals[residual & 0xFF]++;
+                    observations++;
+                    if (residual == 0) {
+                        exact++;
+                        zeros++;
+                        outcomes[position] = outcomes[position + 1] = 1;
+                    } else {
+                        outcomes[position] = outcomes[position + 1] = 2;
+                    }
+                    previous = actual;
+                }
+            }
+            case FAMILY_PERIOD -> {
+                byte[] template = model.template();
+                for (int position = 0; position < length; position++) {
+                    int predicted = Byte.toUnsignedInt(template[position % template.length]);
+                    int residual = (Byte.toUnsignedInt(input[offset + position]) - predicted) & 0xFF;
+                    residuals[residual]++;
+                    observations++;
+                    if (residual == 0) {
+                        exact++;
+                        zeros++;
+                        outcomes[position] = 1;
+                    } else {
+                        outcomes[position] = 2;
+                    }
+                }
+            }
+            case FAMILY_LINEAR -> {
+                int previous = model.seed();
+                for (int position = 1; position < length; position++) {
+                    int predicted = (model.a() * previous + model.b()) & 0xFF;
+                    int actual = Byte.toUnsignedInt(input[offset + position]);
+                    int residual = (actual - predicted) & 0xFF;
+                    residuals[residual]++;
+                    observations++;
+                    if (residual == 0) {
+                        exact++;
+                        zeros++;
+                        outcomes[position] = 1;
+                    } else {
+                        outcomes[position] = 2;
+                    }
+                    previous = actual;
+                }
+            }
+            default -> throw new IllegalStateException("Unknown formula family");
+        }
+        int[] histogram = rankObservations > 0 ? ranks : residuals;
+        double entropy = entropyBits(histogram);
+        double meanRank = rankObservations == 0 ? -1.0 : (double) rankSum / rankObservations;
+        return new Measurement(observations, exact, zeros, meanRank, entropy,
+                ranks, residuals, outcomes);
+    }
+
+    private static double entropyBits(int[] histogram) {
+        long total = 0;
+        for (int count : histogram) {
+            total += count;
+        }
+        if (total == 0) {
+            return 0.0;
+        }
+        double entropy = 0.0;
+        for (int count : histogram) {
+            if (count != 0) {
+                double probability = (double) count / total;
+                entropy -= count * Math.log(probability) / LOG_2;
+            }
+        }
+        return entropy;
+    }
+
+    private record Measurement(
+            long observations,
+            long exactPredictions,
+            long zeroCorrections,
+            double meanRank,
+            double entropyBits,
+            int[] ranks,
+            int[] residuals,
+            byte[] outcomes
+    ) {
     }
 
     private static FrequencyTable[] createTables(int contexts, int symbols) {

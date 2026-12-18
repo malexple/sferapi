@@ -45,6 +45,11 @@ public final class SparCodec {
         return SphereContextCodec.analyzeAdaptive(input, 0);
     }
 
+    /** Returns diagnostics for the exact formula payload produced by the same map. */
+    public static FormulaAnalysis analyzeFormula(byte[] input, int mapId) throws IOException {
+        return SphereFormulaCodec.analyze(input, mapId);
+    }
+
     /** Maps tried by AUTO; the four pi maps differ little because adaptive MTF smooths them. */
     private static final int AUTO_MAP_COUNT = 1;
 

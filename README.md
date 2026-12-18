@@ -33,6 +33,8 @@ java -jar cli/build/libs/cli-0.8.0.jar bench input.txt random.bin mixed.bin
 java -jar cli/build/libs/cli-0.8.0.jar report benchmark-data reports/corpus-report.md
 java -jar cli/build/libs/cli-0.8.0.jar route-quality benchmark-data/text/natural-en.txt all
 java -jar cli/build/libs/cli-0.8.0.jar route-report benchmark-data reports/route-quality-report.md
+java -jar cli/build/libs/cli-0.8.0.jar formula-visualize benchmark-data/procedural/sphere-orbit.bin formula-atlas.png
+java -jar cli/build/libs/cli-0.8.0.jar formula-report benchmark-data reports/formula-atlas.md reports/formula-atlas-images
 ```
 
 Режимы `auto`, `raw`, `deflate`, `sphere`, `sphere-context`, `sphere-match`, `sphere-match-adaptive`, `sphere-formula`. Команда `bench` сравнивает Raw, Deflate, GZIP и все кодеки SPAR: размер, относительный коэффициент, время кодирования и декодирования, точность round-trip. Если установлен 7-Zip, добавляются 7z-LZMA2 и 7z-PPMd. Путь к исполняемому файлу можно задать через `SFERAPI_7ZIP`. Команда `report` формирует Markdown по всему каталогу тестового корпуса, включая отдельную таблицу различий context, match и Deflate. Это однопроходные прикладные замеры, а не JMH-бенчмарк.
@@ -107,6 +109,12 @@ Codec ID — `4`; принудительный режим перебирает �
 AUTO добавляет formula-кандидата через общий выбор минимального payload. Это не обход энтропии: на данных без короткой порождающей модели выигрыша не ожидается, а AUTO может выбрать Raw или любой прежний кодек.
 
 Полный замер 22 файлов находится в `reports/formula-experiment-report.md`. На процедурном LCG16 1 МиБ архив занимает 40 байт; на случайном контроле AUTO выбирает Raw. Для sine+noise formula меньше Deflate, но уступает Sphere Context; для period/orbit AUTO выбирает более сильного старого кандидата. Shared-prior орбита с уточнением кватерниона сначала уменьшила formula с 12 863 до 11 842 байт, а глобальная модель рангов и whole-file блок довели результат до **10 609**: это меньше raw Deflate 10 733, SPAR-deflate 10 761 и 7z-LZMA2 10 857. AUTO выбирает formula и для орбиты, и для period+noise; последний уменьшился с 7 940 до **5 736** байт. Эти различия сохранены в отчёте явно и не заменяются ожидаемыми значениями.
+
+## Атлас формул
+
+`formula-visualize` принимает исходный файл или готовый `sphere-formula` архив и строит PNG: маршрут с точными предсказаниями и поправками на сфере, логарифмическую матрицу байтовых переходов 256×256, а также гистограмму MTF-рангов или байтового остатка. Цвет и размер вершины показывают логарифм частоты символа; длинный маршрут равномерно прореживается только для читаемости изображения.
+
+`formula-report <corpus> <report.md> [imageDir]` анализирует весь corpus и дополнительно создаёт `<report>-candidates.csv`. Для каждого выбранного блока записываются familyId, квантованные параметры, residualKind, стоимость параметров и остатка, точность предсказания, доля нулевых поправок, средний ранг и эмпирическая H0. CSV включает фактические полные размеры всех пробных кандидатов, а не только победителя. Анализ не меняет payload и не входит в decoder-путь.
 
 ## Формат SPAR v1
 

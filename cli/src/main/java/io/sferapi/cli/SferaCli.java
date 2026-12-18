@@ -3,6 +3,7 @@ package io.sferapi.cli;
 import io.sferapi.core.ArchiveInfo;
 import io.sferapi.core.Codec;
 import io.sferapi.core.DeflateCodec;
+import io.sferapi.core.FormulaAnalysis;
 import io.sferapi.core.SparCodec;
 import io.sferapi.core.SphereRouteTransform;
 import io.sferapi.core.SphereRouteTransform.RouteMetrics;
@@ -90,6 +91,12 @@ public final class SferaCli {
                 requireArguments(args, 3, 3);
                 writeCostReport(Path.of(args[1]), Path.of(args[2]));
             }
+            case "formula-report" -> {
+                requireArguments(args, 3, 4);
+                writeFormulaReport(Path.of(args[1]), Path.of(args[2]),
+                        args.length == 4 ? Path.of(args[3]) : null);
+            }
+            case "formula-visualize" -> formulaVisualize(args);
             default -> throw new IllegalArgumentException("Unknown command: " + args[0]);
         }
     }
@@ -413,6 +420,124 @@ public final class SferaCli {
         System.out.println("Report: " + output + " (" + benchmarks.size() + " files)");
     }
 
+    private static void formulaVisualize(String[] args) throws Exception {
+        requireArguments(args, 3, 4);
+        Path inputPath = Path.of(args[1]);
+        byte[] input = Files.readAllBytes(inputPath);
+        ArchiveInfo archiveInfo = isSpar(input) ? SparCodec.inspect(input) : null;
+        byte[] original = archiveInfo == null ? input : SparCodec.decompress(input);
+        if (archiveInfo != null && archiveInfo.codec() != Codec.SPHERE_FORMULA) {
+            throw new IllegalArgumentException("formula-visualize requires raw data or a sphere-formula archive");
+        }
+        int mapId = args.length == 4 ? parseMapId(args[3]) : archiveInfo == null ? 0 : archiveInfo.mapId();
+        FormulaAnalysis analysis = SparCodec.analyzeFormula(original, mapId);
+        Path output = Path.of(args[2]);
+        FormulaPngRenderer.write(output, original, analysis, inputPath.toString());
+        System.out.printf(Locale.ROOT,
+                "Formula atlas: %s; map=%d; blocks=%d; archive=%d bytes%n",
+                output, mapId, analysis.blocks().size(), analysis.archiveBytes());
+    }
+
+    private static void writeFormulaReport(
+            Path corpus,
+            Path output,
+            Path imageDirectory
+    ) throws Exception {
+        StringBuilder markdown = new StringBuilder();
+        StringBuilder csv = new StringBuilder();
+        csv.append("file,block,offset,length,family_id,family,residual_kind,residual,parameters,")
+                .append("parameter_bytes,residual_bytes,total_bytes,selected\n");
+        markdown.append("# SferaPi formula atlas\n\n")
+                .append("Сформирован: ").append(Instant.now()).append("\n\n")
+                .append("Размеры включают параметры, остаток и 28-байтовый SPAR-контейнер. ")
+                .append("Hit — точное геометрическое/числовое предсказание; zero — нулевой MTF-ранг или нулевой остаток. ")
+                .append("H0(residual) — эмпирическая энтропия гистограммы, а не фактический размер арифметического потока.\n\n")
+                .append("| Файл | Исходник | Map | Блоки | Formula archive | Параметры | Остаток | Семейства |\n")
+                .append("|---|---:|---:|---:|---:|---:|---:|---|\n");
+
+        List<Path> files = corpusFiles(corpus);
+        for (Path file : files) {
+            String relative = corpus.relativize(file).toString().replace('\\', '/');
+            byte[] original = Files.readAllBytes(file);
+            FormulaAnalysis analysis = SparCodec.analyzeFormula(original, 0);
+            String families = analysis.blocks().stream()
+                    .map(FormulaAnalysis.BlockAnalysis::family)
+                    .distinct()
+                    .reduce((left, right) -> left + ", " + right)
+                    .orElse("—");
+            markdown.append('|').append(relative).append('|').append(original.length).append('|')
+                    .append(analysis.mapId()).append('|').append(analysis.blocks().size()).append('|')
+                    .append(analysis.archiveBytes()).append('|').append(analysis.parameterBytes()).append('|')
+                    .append(analysis.residualBytes()).append('|').append(families).append("|\n");
+
+            if (imageDirectory != null) {
+                Path image = imageDirectory.resolve(relative.replaceAll("[^A-Za-z0-9._-]", "_") + ".png");
+                FormulaPngRenderer.write(image, original, analysis, relative);
+                Path parent = output.toAbsolutePath().getParent();
+                String link = parent == null ? image.toString()
+                        : parent.relativize(image.toAbsolutePath()).toString().replace('\\', '/');
+                markdown.append("\n## ").append(relative).append("\n\n")
+                        .append("![Formula atlas for ").append(relative).append("](").append(link).append(")\n");
+            } else {
+                markdown.append("\n## ").append(relative).append("\n");
+            }
+            markdown.append("\n### Выбранные блоки\n\n")
+                    .append("| # | Offset | Bytes | Family | Residual | Parameters | Param B | Residual B | Total B | Hit % | Zero % | Mean rank | H0 B/byte |\n")
+                    .append("|---:|---:|---:|---|---|---|---:|---:|---:|---:|---:|---:|---:|\n");
+            for (FormulaAnalysis.BlockAnalysis block : analysis.blocks()) {
+                markdown.append('|').append(block.index()).append('|').append(block.offset()).append('|')
+                        .append(block.length()).append('|').append(block.family()).append('|')
+                        .append(block.residual()).append('|').append(block.parameters()).append('|')
+                        .append(block.parameterBytes()).append('|').append(block.residualBytes()).append('|')
+                        .append(block.totalBytes()).append('|')
+                        .append(String.format(Locale.ROOT, "%.2f", block.exactPredictionPercent())).append('|')
+                        .append(String.format(Locale.ROOT, "%.2f", block.zeroCorrectionPercent())).append('|')
+                        .append(block.meanRank() < 0.0 ? "—"
+                                : String.format(Locale.ROOT, "%.3f", block.meanRank())).append('|')
+                        .append(String.format(Locale.ROOT, "%.4f", block.residualEntropyBitsPerByte()))
+                        .append("|\n");
+                for (FormulaAnalysis.CandidateAnalysis candidate : block.candidates()) {
+                    csv.append(csv(relative)).append(',').append(block.index()).append(',')
+                            .append(block.offset()).append(',').append(block.length()).append(',')
+                            .append(candidate.familyId()).append(',').append(csv(candidate.family())).append(',')
+                            .append(candidate.residualKind()).append(',').append(csv(candidate.residual())).append(',')
+                            .append(csv(candidate.parameters())).append(',').append(candidate.parameterBytes()).append(',')
+                            .append(candidate.residualBytes()).append(',').append(candidate.totalBytes()).append(',')
+                            .append(candidate.selected()).append('\n');
+                }
+                markdown.append("\nЛучшие альтернативы блока ").append(block.index())
+                        .append(" (полный CSV содержит всех кандидатов):\n\n")
+                        .append("| Family | Residual | Parameters | Param B | Residual B | Total B | Selected |\n")
+                        .append("|---|---|---|---:|---:|---:|---|\n");
+                for (FormulaAnalysis.CandidateAnalysis candidate : block.candidates().stream().limit(3).toList()) {
+                    markdown.append('|').append(candidate.family()).append('|').append(candidate.residual()).append('|')
+                            .append(candidate.parameters()).append('|').append(candidate.parameterBytes()).append('|')
+                            .append(candidate.residualBytes()).append('|').append(candidate.totalBytes()).append('|')
+                            .append(candidate.selected() ? "yes" : "no").append("|\n");
+                }
+                markdown.append('\n');
+            }
+            System.out.println("Formula atlas analysed " + file);
+        }
+
+        Path absolute = output.toAbsolutePath();
+        if (absolute.getParent() != null) {
+            Files.createDirectories(absolute.getParent());
+        }
+        Files.writeString(output, markdown.toString(), StandardCharsets.UTF_8);
+        String filename = output.getFileName().toString();
+        int extension = filename.lastIndexOf('.');
+        String base = extension < 0 ? filename : filename.substring(0, extension);
+        Path candidates = output.resolveSibling(base + "-candidates.csv");
+        Files.writeString(candidates, csv.toString(), StandardCharsets.UTF_8);
+        System.out.println("Formula report: " + output + " (" + files.size() + " files)");
+        System.out.println("Formula candidates: " + candidates);
+    }
+
+    private static String csv(String value) {
+        return '"' + value.replace("\"", "\"\"") + '"';
+    }
+
     private static void routeQuality(String[] args) throws Exception {
         requireArguments(args, 2, 3);
         Path input = Path.of(args[1]);
@@ -637,6 +762,8 @@ public final class SferaCli {
         System.out.println("  route-report <benchmark-data-directory> <route-report.md>");
         System.out.println("  cost <file>");
         System.out.println("  cost-report <corpusDir> <report.md>");
+        System.out.println("  formula-report <corpusDir> <report.md> [imageDir]");
+        System.out.println("  formula-visualize <input|formula.spar> <atlas.png> [mapId]");
         System.out.println("Optional: set SFERAPI_7ZIP to the 7z/7zz executable.");
     }
 

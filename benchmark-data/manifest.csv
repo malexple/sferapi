@@ -6,6 +6,7 @@ path,category,bytes,sha256
 "images/scene.png","images",133627,"03753ded374194798de609e0abb1a55bee83112c2e180ba189994a8557cccb07"
 "mixed/mixed-records.bin","mixed",211528,"b566fad8831e0cbe4a2a8649fd6bb9dd1f40e1595fd23a6e6375d5f40a7af410"
 "mixed/mostly-zeros.bin","mixed",524288,"6fe98d09a3e024e6e286fce9bf98422540ae928a370d2afe1d55e0a2793bfd24"
+"procedural/ar2-noise.bin","procedural",262144,"94cc10f483906de54f27c463d4b6e8d9e507fe285fe8b502263df63d66e45e57"
 "procedural/ar2-recurrence.bin","procedural",262144,"a7d84fb3815281931b81293ad228181c4b0a3fac655cfe3bee6655168fd92d53"
 "procedural/lcg16-1m.bin","procedural",1048576,"158d722c1dafa134aa7069587ec20e0076d2e0985c46df831bd547b0159c7323"
 "procedural/period-noise.bin","procedural",262144,"053791eea0528bd112f6fc095698477947024d344d63858802490ad4c2d0bb1c"
@@ -22,4 +23,3 @@ path,category,bytes,sha256
 "video/moving-160x120-32f.yuv","video",921600,"e6db3f2046bbb84308d2280c921ccbb6484c0c2962cb92d75d2fba675d331a8a"
 "video/moving-ffv1.mkv","video",38286,"e1af477394bb23a952a3e603f35b1e4d0934ec7d1e5593ec1387a384503fe587"
 "video/moving-h264.mp4","video",6003,"b8e8a83f8b5df3c3205351cf5a6459c9688d106f1a4652cc41e8e3c8f409cc41"
-procedural/ar2-noise.bin,procedural,262144,94cc10f483906de54f27c463d4b6e8d9e507fe285fe8b502263df63d66e45e57

@@ -2,6 +2,9 @@ package io.sferapi.core;
 
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
 import java.util.Random;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -19,6 +22,7 @@ class SphereFormulaAr2Test {
 
         assertArrayEquals(first, second);
         assertArrayEquals(input, SphereFormulaCodec.decompress(first, 0, input.length));
+        assertEquals(11, analysis.blocks().getFirst().familyId());
         assertEquals("ar2", analysis.blocks().getFirst().family());
         assertTrue(analysis.archiveBytes() < 100, "archive was " + analysis.archiveBytes() + " bytes");
     }
@@ -37,6 +41,27 @@ class SphereFormulaAr2Test {
     }
 
     @Test
+    void legacyShortBiasFamilyStillDecodes() throws Exception {
+        int a1 = 12_288;
+        int a2 = 2048;
+        int bias = 819;
+        byte[] input = recurrence(4096, a1, a2, bias);
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        DataOutputStream output = new DataOutputStream(bytes);
+        writeVarInt(output, 1);
+        writeVarInt(output, input.length);
+        output.writeByte(10);
+        output.writeShort(a1);
+        output.writeShort(a2);
+        output.writeShort(bias);
+        output.writeByte(Byte.toUnsignedInt(input[0]));
+        output.writeByte(Byte.toUnsignedInt(input[1]));
+        output.writeByte(0);
+
+        assertArrayEquals(input, SphereFormulaCodec.decompress(bytes.toByteArray(), 0, input.length));
+    }
+
+    @Test
     void noisySineStillRoundTripsRegardlessOfMdlWinner() throws Exception {
         Random random = new Random(33);
         byte[] input = new byte[70_001];
@@ -47,6 +72,15 @@ class SphereFormulaAr2Test {
         byte[] encoded = SphereFormulaCodec.compress(input, 0);
 
         assertArrayEquals(input, SphereFormulaCodec.decompress(encoded, 0, input.length));
+    }
+
+    private static void writeVarInt(DataOutputStream output, int value) throws IOException {
+        int remaining = value;
+        while ((remaining & ~0x7F) != 0) {
+            output.writeByte((remaining & 0x7F) | 0x80);
+            remaining >>>= 7;
+        }
+        output.writeByte(remaining);
     }
 
     private static byte[] recurrence(int length, int a1, int a2, int bias) {

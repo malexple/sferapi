@@ -3,6 +3,7 @@ build/
 **/build/
 out/
 *.class
+*.orig
 .idea/
 *.iml
 .vscode/

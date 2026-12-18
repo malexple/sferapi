@@ -36,10 +36,11 @@ def main():
     if manifest.exists():
         lines = manifest.read_text(encoding="utf-8").splitlines()
         header, rows = lines[0], [line for line in lines[1:] if line]
-        key = "procedural/ar2-noise.bin,"
-        rows = [line for line in rows if not line.startswith(key)]
-        rows.append("procedural/ar2-noise.bin,procedural,%d,%s" % (len(data), digest))
-        rows.sort(key=lambda line: line.split(",")[0])
+        path = "procedural/ar2-noise.bin"
+        keys = (path + ",", '"' + path + '",')
+        rows = [line for line in rows if not line.startswith(keys)]
+        rows.append('"%s","procedural",%d,"%s"' % (path, len(data), digest))
+        rows.sort(key=lambda line: line.split(",", 1)[0].strip('"'))
         manifest.write_text("\n".join([header] + rows) + "\n", encoding="utf-8")
         print("updated", manifest)
 

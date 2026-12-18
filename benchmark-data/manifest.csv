@@ -22,3 +22,4 @@ path,category,bytes,sha256
 "video/moving-160x120-32f.yuv","video",921600,"e6db3f2046bbb84308d2280c921ccbb6484c0c2962cb92d75d2fba675d331a8a"
 "video/moving-ffv1.mkv","video",38286,"e1af477394bb23a952a3e603f35b1e4d0934ec7d1e5593ec1387a384503fe587"
 "video/moving-h264.mp4","video",6003,"b8e8a83f8b5df3c3205351cf5a6459c9688d106f1a4652cc41e8e3c8f409cc41"
+procedural/ar2-noise.bin,procedural,262144,94cc10f483906de54f27c463d4b6e8d9e507fe285fe8b502263df63d66e45e57

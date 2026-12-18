@@ -229,6 +229,38 @@ file,block,offset,length,family_id,family,residual_kind,residual,parameters,para
 "mixed/mostly-zeros.bin",0,0,524288,1,"orbit",1,"arithmetic","q=[3, 23559, 22426, 3968]; angle=179.990°; axis=[0.719,0.684,0.121]",8,3499,3514,false
 "mixed/mostly-zeros.bin",0,0,524288,6,"orbit-shared",1,"arithmetic","q=[3, 23559, 22426, 3968]; angle=179.990°; axis=[0.719,0.684,0.121]",8,4630,4645,false
 "mixed/mostly-zeros.bin",0,0,524288,7,"orbit-global",1,"arithmetic","q=[3, 23559, 22426, 3968]; angle=179.990°; axis=[0.719,0.684,0.121]",8,4984,4999,false
+"procedural/ar2-noise.bin",0,0,65536,10,"ar2",2,"flagged","a1=26375; a2=-13241; b=415894; seeds=128,125",9,23152,23169,true
+"procedural/ar2-noise.bin",0,0,65536,10,"ar2",2,"flagged","a1=29070; a2=-16384; b=473211; seeds=128,125",9,25321,25338,false
+"procedural/ar2-noise.bin",0,0,65536,5,"linear",3,"contextual","a=1; b=255; seed=128",3,28136,28147,false
+"procedural/ar2-noise.bin",0,0,65536,5,"linear",1,"arithmetic","a=129; b=127; seed=128",3,32334,32345,false
+"procedural/ar2-noise.bin",0,0,65536,5,"linear",1,"arithmetic","a=2; b=127; seed=128",3,32334,32345,false
+"procedural/ar2-noise.bin",0,0,65536,5,"linear",3,"contextual","a=0; b=125; seed=128",3,33688,33699,false
+"procedural/ar2-noise.bin",0,0,65536,0,"ranks",1,"arithmetic","—",0,35033,35041,false
+"procedural/ar2-noise.bin",0,0,65536,4,"period",2,"flagged","p=1",2,40400,40410,false
+"procedural/ar2-noise.bin",1,65536,65536,10,"ar2",2,"flagged","a1=26053; a2=-12935; b=418014; seeds=139,138",9,23153,23170,true
+"procedural/ar2-noise.bin",1,65536,65536,10,"ar2",2,"flagged","a1=28889; a2=-16384; b=496541; seeds=139,138",9,25389,25406,false
+"procedural/ar2-noise.bin",1,65536,65536,5,"linear",3,"contextual","a=1; b=0; seed=139",3,28079,28090,false
+"procedural/ar2-noise.bin",1,65536,65536,5,"linear",1,"arithmetic","a=129; b=127; seed=139",3,32354,32365,false
+"procedural/ar2-noise.bin",1,65536,65536,5,"linear",1,"arithmetic","a=2; b=127; seed=139",3,32354,32365,false
+"procedural/ar2-noise.bin",1,65536,65536,5,"linear",3,"contextual","a=0; b=127; seed=139",3,33675,33686,false
+"procedural/ar2-noise.bin",1,65536,65536,0,"ranks",1,"arithmetic","—",0,35010,35018,false
+"procedural/ar2-noise.bin",1,65536,65536,4,"period",3,"contextual","p=1",2,40380,40390,false
+"procedural/ar2-noise.bin",2,131072,65536,10,"ar2",2,"flagged","a1=26285; a2=-13139; b=414861; seeds=126,127",9,23145,23162,true
+"procedural/ar2-noise.bin",2,131072,65536,10,"ar2",2,"flagged","a1=29072; a2=-16384; b=473525; seeds=126,127",9,25389,25406,false
+"procedural/ar2-noise.bin",2,131072,65536,5,"linear",3,"contextual","a=1; b=1; seed=126",3,28171,28182,false
+"procedural/ar2-noise.bin",2,131072,65536,5,"linear",1,"arithmetic","a=129; b=129; seed=126",3,32428,32439,false
+"procedural/ar2-noise.bin",2,131072,65536,5,"linear",1,"arithmetic","a=2; b=125; seed=126",3,32428,32439,false
+"procedural/ar2-noise.bin",2,131072,65536,5,"linear",3,"contextual","a=0; b=129; seed=126",3,33739,33750,false
+"procedural/ar2-noise.bin",2,131072,65536,0,"ranks",1,"arithmetic","—",0,35140,35148,false
+"procedural/ar2-noise.bin",2,131072,65536,4,"period",3,"contextual","p=1",2,40451,40461,false
+"procedural/ar2-noise.bin",3,196608,65536,10,"ar2",2,"flagged","a1=26320; a2=-13222; b=420525; seeds=125,132",9,23146,23163,true
+"procedural/ar2-noise.bin",3,196608,65536,10,"ar2",2,"flagged","a1=29127; a2=-16384; b=465999; seeds=125,132",9,25376,25393,false
+"procedural/ar2-noise.bin",3,196608,65536,5,"linear",3,"contextual","a=1; b=0; seed=125",3,28137,28148,false
+"procedural/ar2-noise.bin",3,196608,65536,5,"linear",1,"arithmetic","a=129; b=128; seed=125",3,32485,32496,false
+"procedural/ar2-noise.bin",3,196608,65536,5,"linear",1,"arithmetic","a=2; b=130; seed=125",3,32485,32496,false
+"procedural/ar2-noise.bin",3,196608,65536,5,"linear",3,"contextual","a=0; b=129; seed=125",3,33820,33831,false
+"procedural/ar2-noise.bin",3,196608,65536,0,"ranks",1,"arithmetic","—",0,35176,35184,false
+"procedural/ar2-noise.bin",3,196608,65536,4,"period",3,"contextual","p=1",2,40547,40557,false
 "procedural/ar2-recurrence.bin",0,0,262144,10,"ar2",2,"flagged","a1=32767; a2=-16384; b=-218; seeds=31,117",8,21,35,false
 "procedural/ar2-recurrence.bin",0,0,262144,5,"linear",2,"flagged","a=1; b=0; seed=31",3,27,36,false
 "procedural/ar2-recurrence.bin",0,0,262144,4,"period",3,"contextual","p=1",2,36,44,true

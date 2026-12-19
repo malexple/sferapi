@@ -1,6 +1,8 @@
-# SferaPi formula atlas
+# SferaPi known-generator oracle atlas
 
-Сформирован: 2026-12-18T22:15:20.610550422Z
+Сформирован: 2026-12-19T10:54:30.082697052Z
+
+**Known-generator proof-of-concept: family 12 использует заранее известные seed и структуру сцены. Эти результаты не входят в общий AUTO benchmark.**
 
 Размеры включают параметры, остаток и 28-байтовый SPAR-контейнер. Hit — точное геометрическое/числовое предсказание; zero — нулевой MTF-ранг или нулевой остаток. H0(residual) — эмпирическая энтропия гистограммы, а не фактический размер арифметического потока.
 
@@ -23,8 +25,8 @@
 | Family | Residual | Parameters | Param B | Residual B | Total B | Selected |
 |---|---|---|---:|---:|---:|---|
 |scene|contextual|indexBytes=48; size=480x270; seed=20261216; noiseSpan=141; objects=rectangle,ellipse,line|49|3206|3262|yes|
-|ar2|arithmetic|a1=5972; a2=1631; b=1071563; seeds=66,77|10|330614|330632|no|
-|linear|arithmetic|a=11; b=28; seed=66|3|333866|333877|no|
+|scene-regions|contextual|size=480x270; regions=46; depth=3|3433|325869|329310|no|
+|scene-discovery|contextual|size=480x270; shapes=3; modes=1,2,4; periods=70,35,70|201|329481|329690|no|
 
 |scene.bmp|388854|0|1|3180|49|3095|scene|
 
@@ -43,5 +45,5 @@
 | Family | Residual | Parameters | Param B | Residual B | Total B | Selected |
 |---|---|---|---:|---:|---:|---|
 |scene|contextual|indexBytes=48; size=480x270; seed=20261215; noiseSpan=7; objects=rectangle,ellipse,line|49|3095|3151|yes|
-|ranks|arithmetic|—|0|260932|260940|no|
-|ar2|arithmetic|a1=2705; a2=2586; b=1349097; seeds=66,77|10|282777|282795|no|
+|scene-discovery|contextual|size=480x270; shapes=3; modes=2,1,3; periods=35,45,70|201|124146|124355|no|
+|scene-regions-mixed|contextual|size=480x270; regions=55; depth=3; harmonicChannels=5; periodChannels=23|4278|159359|163645|no|

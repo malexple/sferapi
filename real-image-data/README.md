@@ -1,6 +1,6 @@
 # Реальные изображения для scene-discovery
 
-Отдельный corpus для автоматического поиска генеративных моделей. Файлы не входят в основной `benchmark-data`, чтобы не смешивать итоги прежних экспериментов с новым направлением.
+Отдельный corpus для автоматического поиска генеративных моделей. Файлы не входят в основной `benchmark-data`, чтобы не смешивать итоги прежних экспериментов с новым направлением. Свежий общий замер без generator-assisted family 12 находится в `reports/real-image-corpus-report.md`; AUTO составляет 546 071 / 152 610 / 527 093 байта для astronaut / camera / coffee соответственно.
 
 - `astronaut.bmp` — RGB-фотография Eileen Collins, 512×512; источник `skimage.data.astronaut`, NASA Great Images, public domain;
 - `coffee.bmp` — RGB-фотография чашки кофе, 600×400; источник `skimage.data.coffee`, CC0, Rachel Michetti;

@@ -43,13 +43,32 @@ class SceneFormulaTest {
         assertSceneRoundTrip("noise.bmp");
     }
 
+    @Test
+    void generalFormulaAndAutoExcludeTheKnownGeneratorOracle() throws Exception {
+        byte[] input = Files.readAllBytes(corpus().resolve("images/scene.bmp"));
+        FormulaAnalysis general = SparCodec.analyzeFormula(input, 0);
+        assertTrue(general.blocks().stream().allMatch(block -> block.familyId() != 12));
+        assertTrue(general.blocks().stream()
+                .flatMap(block -> block.candidates().stream())
+                .allMatch(candidate -> candidate.familyId() != 12),
+                "general formula analysis must not even fit the known-generator candidate");
+
+        byte[] auto = SparCodec.compress(input, SparCodec.Mode.AUTO);
+        byte[] oracle = SparCodec.compress(input, SparCodec.Mode.SPHERE_FORMULA_ORACLE);
+        assertArrayEquals(input, SparCodec.decompress(auto));
+        assertArrayEquals(input, SparCodec.decompress(oracle));
+        assertEquals(Codec.SPHERE_FORMULA, SparCodec.inspect(oracle).codec());
+        assertEquals(3180, oracle.length);
+        assertTrue(auto.length > oracle.length, "general AUTO must not inherit the oracle advantage");
+    }
+
     private static void assertSceneRoundTrip(String name) throws Exception {
         byte[] input = Files.readAllBytes(corpus().resolve("images").resolve(name));
-        byte[] payload = SphereFormulaCodec.compress(input, 0);
-        FormulaAnalysis analysis = SparCodec.analyzeFormula(input, 0);
+        byte[] payload = SphereFormulaCodec.compress(input, 0, true);
+        FormulaAnalysis analysis = SparCodec.analyzeFormulaOracle(input, 0);
 
         assertArrayEquals(input, SphereFormulaCodec.decompress(payload, 0, input.length), name);
-        assertArrayEquals(payload, SphereFormulaCodec.compress(input, 0), name + " must encode deterministically");
+        assertArrayEquals(payload, SphereFormulaCodec.compress(input, 0, true), name + " must encode deterministically");
         assertEquals(1, analysis.blocks().size(), name);
         FormulaAnalysis.BlockAnalysis block = analysis.blocks().getFirst();
         assertEquals(12, block.familyId(), name);

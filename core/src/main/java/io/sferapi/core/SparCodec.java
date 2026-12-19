@@ -24,7 +24,8 @@ public final class SparCodec {
         SPHERE_CONTEXT,
         SPHERE_MATCH,
         SPHERE_MATCH_ADAPTIVE,
-        SPHERE_FORMULA;
+        SPHERE_FORMULA,
+        SPHERE_FORMULA_ORACLE;
 
         public static Mode parse(String value) {
             return valueOf(value.trim().replace('-', '_').toUpperCase(Locale.ROOT));
@@ -48,6 +49,11 @@ public final class SparCodec {
     /** Returns diagnostics for the exact formula payload produced by the same map. */
     public static FormulaAnalysis analyzeFormula(byte[] input, int mapId) throws IOException {
         return SphereFormulaCodec.analyze(input, mapId);
+    }
+
+    /** Diagnostics for the explicitly separated known-generator proof-of-concept. */
+    public static FormulaAnalysis analyzeFormulaOracle(byte[] input, int mapId) throws IOException {
+        return SphereFormulaCodec.analyze(input, mapId, true);
     }
 
     /** Maps tried by AUTO; the four pi maps differ little because adaptive MTF smooths them. */
@@ -91,10 +97,11 @@ public final class SparCodec {
             Candidate adaptive = new Candidate(Codec.SPHERE_MATCH_ADAPTIVE, 0, encoded);
             best = smaller(best, adaptive);
         }
-        if (auto || mode == Mode.SPHERE_FORMULA) {
+        if (auto || mode == Mode.SPHERE_FORMULA || mode == Mode.SPHERE_FORMULA_ORACLE) {
             int maps = auto ? AUTO_MAP_COUNT : SPHERE_MAP_COUNT;
+            boolean generatorAssisted = mode == Mode.SPHERE_FORMULA_ORACLE;
             for (int mapId = 0; mapId < maps; mapId++) {
-                byte[] encoded = SphereFormulaCodec.compress(input, mapId);
+                byte[] encoded = SphereFormulaCodec.compress(input, mapId, generatorAssisted);
                 best = smaller(best, new Candidate(Codec.SPHERE_FORMULA, mapId, encoded));
             }
         }

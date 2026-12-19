@@ -94,9 +94,15 @@ public final class SferaCli {
             case "formula-report" -> {
                 requireArguments(args, 3, 4);
                 writeFormulaReport(Path.of(args[1]), Path.of(args[2]),
-                        args.length == 4 ? Path.of(args[3]) : null);
+                        args.length == 4 ? Path.of(args[3]) : null, false);
             }
-            case "formula-visualize" -> formulaVisualize(args);
+            case "formula-oracle-report" -> {
+                requireArguments(args, 3, 4);
+                writeFormulaReport(Path.of(args[1]), Path.of(args[2]),
+                        args.length == 4 ? Path.of(args[3]) : null, true);
+            }
+            case "formula-visualize" -> formulaVisualize(args, false);
+            case "formula-oracle-visualize" -> formulaVisualize(args, true);
             default -> throw new IllegalArgumentException("Unknown command: " + args[0]);
         }
     }
@@ -330,8 +336,12 @@ public final class SferaCli {
         StringBuilder markdown = new StringBuilder();
         markdown.append("# Отчёт SferaPi по тестовому корпусу\n\n");
         markdown.append("Сформирован: ").append(Instant.now()).append("\n\n");
+        markdown.append("Каталог данных: `").append(corpus).append("`.\n\n");
         markdown.append("Файлов: **").append(benchmarks.size()).append("**. Коэффициент = сжатый размер / исходный размер; меньше — лучше. ")
                 .append("Все методы проверяются round-trip. Время 7-Zip включает запуск внешнего процесса.\n\n");
+        markdown.append("**Общий benchmark:** generator-assisted family 12 исключена из `sphere-formula` и AUTO. ")
+                .append("Её known-generator результаты измеряются только отдельной командой `formula-oracle-report` ")
+                .append("и не входят в суммарные итоги этого отчёта.\n\n");
         markdown.append("- Java: `").append(System.getProperty("java.version")).append("`\n");
         markdown.append("- OS: `").append(System.getProperty("os.name")).append(' ')
                 .append(System.getProperty("os.arch")).append("`\n");
@@ -409,7 +419,8 @@ public final class SferaCli {
             }
         }
         markdown.append("\n## Ограничения сравнения\n\n")
-                .append("Корпус небольшой и частично синтетический. PNG, JPEG, MP4 и FFV1 уже содержат сжатие; BMP и YUV являются сырыми контрольными данными. ")
+                .append("Состав и происхождение файлов описаны в README каталога данных; выводы нельзя автоматически переносить на произвольные данные. ")
+                .append("PNG, JPEG, MP4 и FFV1 уже содержат сжатие; BMP и YUV являются сырыми контрольными данными. ")
                 .append("Однопроходные замеры времени не заменяют JMH. Итоговый размер включает контейнеры и их метаданные.\n");
 
         Path absolute = output.toAbsolutePath();
@@ -420,7 +431,7 @@ public final class SferaCli {
         System.out.println("Report: " + output + " (" + benchmarks.size() + " files)");
     }
 
-    private static void formulaVisualize(String[] args) throws Exception {
+    private static void formulaVisualize(String[] args, boolean generatorAssisted) throws Exception {
         requireArguments(args, 3, 4);
         Path inputPath = Path.of(args[1]);
         byte[] input = Files.readAllBytes(inputPath);
@@ -430,26 +441,36 @@ public final class SferaCli {
             throw new IllegalArgumentException("formula-visualize requires raw data or a sphere-formula archive");
         }
         int mapId = args.length == 4 ? parseMapId(args[3]) : archiveInfo == null ? 0 : archiveInfo.mapId();
-        FormulaAnalysis analysis = SparCodec.analyzeFormula(original, mapId);
+        FormulaAnalysis analysis = generatorAssisted
+                ? SparCodec.analyzeFormulaOracle(original, mapId) : SparCodec.analyzeFormula(original, mapId);
         Path output = Path.of(args[2]);
         FormulaPngRenderer.write(output, original, analysis, inputPath.toString());
         System.out.printf(Locale.ROOT,
-                "Formula atlas: %s; map=%d; blocks=%d; archive=%d bytes%n",
+                "%s: %s; map=%d; blocks=%d; archive=%d bytes%n",
+                generatorAssisted ? "Known-generator formula atlas" : "Formula atlas",
                 output, mapId, analysis.blocks().size(), analysis.archiveBytes());
     }
 
     private static void writeFormulaReport(
             Path corpus,
             Path output,
-            Path imageDirectory
+            Path imageDirectory,
+            boolean generatorAssisted
     ) throws Exception {
         StringBuilder markdown = new StringBuilder();
         StringBuilder csv = new StringBuilder();
         csv.append("file,block,offset,length,family_id,family,residual_kind,residual,parameters,")
                 .append("parameter_bytes,residual_bytes,total_bytes,selected\n");
-        markdown.append("# SferaPi formula atlas\n\n")
-                .append("Сформирован: ").append(Instant.now()).append("\n\n")
-                .append("Размеры включают параметры, остаток и 28-байтовый SPAR-контейнер. ")
+        markdown.append(generatorAssisted ? "# SferaPi known-generator oracle atlas\n\n" : "# SferaPi formula atlas\n\n")
+                .append("Сформирован: ").append(Instant.now()).append("\n\n");
+        if (generatorAssisted) {
+            markdown.append("**Known-generator proof-of-concept: family 12 использует заранее известные seed и структуру сцены. ")
+                    .append("Эти результаты не входят в общий AUTO benchmark.**\n\n");
+        } else {
+            markdown.append("**Общий formula atlas:** generator-assisted family 12 не подгоняется и не участвует ")
+                    .append("в выборе кандидатов. Для неё используется отдельный `formula-oracle-report`.\n\n");
+        }
+        markdown.append("Размеры включают параметры, остаток и 28-байтовый SPAR-контейнер. ")
                 .append("Hit — точное геометрическое/числовое предсказание; zero — нулевой MTF-ранг или нулевой остаток. ")
                 .append("H0(residual) — эмпирическая энтропия гистограммы, а не фактический размер арифметического потока.\n\n")
                 .append("| Файл | Исходник | Map | Блоки | Formula archive | Параметры | Остаток | Семейства |\n")
@@ -459,7 +480,9 @@ public final class SferaCli {
         for (Path file : files) {
             String relative = corpus.relativize(file).toString().replace('\\', '/');
             byte[] original = Files.readAllBytes(file);
-            FormulaAnalysis analysis = SparCodec.analyzeFormula(original, 0);
+            FormulaAnalysis analysis = generatorAssisted
+                    ? SparCodec.analyzeFormulaOracle(original, 0)
+                    : SparCodec.analyzeFormula(original, 0);
             String families = analysis.blocks().stream()
                     .map(FormulaAnalysis.BlockAnalysis::family)
                     .distinct()
@@ -524,7 +547,7 @@ public final class SferaCli {
         if (absolute.getParent() != null) {
             Files.createDirectories(absolute.getParent());
         }
-        Files.writeString(output, markdown.toString(), StandardCharsets.UTF_8);
+        Files.writeString(output, markdown.toString().stripTrailing() + "\n", StandardCharsets.UTF_8);
         String filename = output.getFileName().toString();
         int extension = filename.lastIndexOf('.');
         String base = extension < 0 ? filename : filename.substring(0, extension);
@@ -753,7 +776,7 @@ public final class SferaCli {
     private static void printUsage() {
         System.out.println("SferaPi 0.8.0 — SPAR research codec");
         System.out.println("Usage:");
-        System.out.println("  compress <input> <output.spar> [auto|raw|deflate|sphere|sphere-context|sphere-match|sphere-match-adaptive|sphere-formula] [--image sphere.png] [--steps N]");
+        System.out.println("  compress <input> <output.spar> [auto|raw|deflate|sphere|sphere-context|sphere-match|sphere-match-adaptive|sphere-formula|sphere-formula-oracle] [--image sphere.png] [--steps N]");
         System.out.println("  decompress <input.spar> <output>");
         System.out.println("  visualize <input|archive.spar> <sphere.png> [mapId] [steps]");
         System.out.println("  bench <input> [more inputs...]");
@@ -763,7 +786,9 @@ public final class SferaCli {
         System.out.println("  cost <file>");
         System.out.println("  cost-report <corpusDir> <report.md>");
         System.out.println("  formula-report <corpusDir> <report.md> [imageDir]");
+        System.out.println("  formula-oracle-report <corpusDir> <report.md> [imageDir]");
         System.out.println("  formula-visualize <input|formula.spar> <atlas.png> [mapId]");
+        System.out.println("  formula-oracle-visualize <input|formula.spar> <atlas.png> [mapId]");
         System.out.println("Optional: set SFERAPI_7ZIP to the 7z/7zz executable.");
     }
 

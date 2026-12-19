@@ -41,7 +41,7 @@ class SceneDiscoveryFormulaTest {
         assertArrayEquals(first.serialized(), second.serialized());
         assertArrayEquals(first.generated(), second.generated());
 
-        FormulaAnalysis analysis = SparCodec.analyzeFormula(input, 0);
+        FormulaAnalysis analysis = SparCodec.analyzeFormulaOracle(input, 0);
         assertEquals(12, analysis.blocks().getFirst().familyId());
         assertEquals(3180, analysis.archiveBytes());
     }

@@ -1,6 +1,9 @@
 file,block,offset,length,family_id,family,residual_kind,residual,parameters,parameter_bytes,residual_bytes,total_bytes,selected
 "noise.bmp",0,0,388854,12,"scene",3,"contextual","indexBytes=48; size=480x270; seed=20261216; noiseSpan=141; objects=rectangle,ellipse,line",49,3206,3262,true
+"noise.bmp",0,0,388854,16,"scene-regions",3,"contextual","size=480x270; regions=46; depth=3",3433,325869,329310,false
+"noise.bmp",0,0,388854,15,"scene-discovery",3,"contextual","size=480x270; shapes=3; modes=1,2,4; periods=70,35,70",201,329481,329690,false
 "noise.bmp",0,0,388854,11,"ar2",1,"arithmetic","a1=5972; a2=1631; b=1071563; seeds=66,77",10,330614,330632,false
+"noise.bmp",0,0,388854,17,"scene-regions-mixed",3,"contextual","size=480x270; regions=46; depth=3; harmonicChannels=10; periodChannels=78",2747,328618,331373,false
 "noise.bmp",0,0,388854,5,"linear",1,"arithmetic","a=11; b=28; seed=66",3,333866,333877,false
 "noise.bmp",0,0,388854,5,"linear",1,"arithmetic","a=139; b=156; seed=66",3,333866,333877,false
 "noise.bmp",0,0,388854,5,"linear",1,"arithmetic","a=220; b=183; seed=66",3,339056,339067,false
@@ -9,6 +12,9 @@ file,block,offset,length,family_id,family,residual_kind,residual,parameters,para
 "noise.bmp",0,0,388854,4,"period",1,"arithmetic","p=3",4,344431,344443,false
 "noise.bmp",0,0,388854,0,"ranks",1,"arithmetic","—",0,346064,346072,false
 "scene.bmp",0,0,388854,12,"scene",3,"contextual","indexBytes=48; size=480x270; seed=20261215; noiseSpan=7; objects=rectangle,ellipse,line",49,3095,3151,true
+"scene.bmp",0,0,388854,15,"scene-discovery",3,"contextual","size=480x270; shapes=3; modes=2,1,3; periods=35,45,70",201,124146,124355,false
+"scene.bmp",0,0,388854,17,"scene-regions-mixed",3,"contextual","size=480x270; regions=55; depth=3; harmonicChannels=5; periodChannels=23",4278,159359,163645,false
+"scene.bmp",0,0,388854,16,"scene-regions",3,"contextual","size=480x270; regions=55; depth=3",4093,160330,164431,false
 "scene.bmp",0,0,388854,0,"ranks",1,"arithmetic","—",0,260932,260940,false
 "scene.bmp",0,0,388854,11,"ar2",1,"arithmetic","a1=2705; a2=2586; b=1349097; seeds=66,77",10,282777,282795,false
 "scene.bmp",0,0,388854,4,"period",1,"arithmetic","p=3",4,288621,288633,false

@@ -66,6 +66,10 @@ final class SphereFormulaCodec {
     }
 
     static byte[] compress(byte[] input, int mapId) {
+        return compress(input, mapId, false);
+    }
+
+    static byte[] compress(byte[] input, int mapId, boolean generatorAssisted) {
         if (input.length == 0) {
             return new byte[] {0};
         }
@@ -76,7 +80,7 @@ final class SphereFormulaCodec {
         byte[] wholeGlobal = null;
         if (input.length > BLOCK_SIZE) {
             byte[] best = null;
-            for (Model model : fitModels(input, 0, input.length, geometry)) {
+            for (Model model : fitModels(input, 0, input.length, geometry, generatorAssisted)) {
                 boolean zero = model.family() != FAMILY_RANKS
                         && zeroResidual(input, 0, input.length, model, geometry);
                 if (zero) {
@@ -102,7 +106,7 @@ final class SphereFormulaCodec {
         for (int offset = 0; offset < input.length; offset += BLOCK_SIZE) {
             int length = Math.min(BLOCK_SIZE, input.length - offset);
             byte[] best = encodeBlock(input, offset, length, RANKS, geometry, false);
-            for (Model model : fitModels(input, offset, length, geometry)) {
+            for (Model model : fitModels(input, offset, length, geometry, generatorAssisted)) {
                 byte[] candidate = encodeBlock(input, offset, length, model, geometry, false);
                 if (candidate.length < best.length) {
                     best = candidate;
@@ -239,7 +243,8 @@ final class SphereFormulaCodec {
             byte[] input,
             int offset,
             int length,
-            SphereFixedGeometry.Geometry geometry
+            SphereFixedGeometry.Geometry geometry,
+            boolean generatorAssisted
     ) {
         List<Model> models = new ArrayList<>();
         int[] quaternion = HornRotation.fit(input, offset, length, geometry.coordinates());
@@ -265,10 +270,12 @@ final class SphereFormulaCodec {
                         null, null, ar2[1], Byte.toUnsignedInt(input[offset + 1])));
             }
         }
-        SceneFormula.Candidate scene = SceneFormula.fit(input, offset, length);
-        if (scene != null) {
-            models.add(new Model(FAMILY_SCENE, 0, 0, 0, null, scene.packedIndex(),
-                    0, 0, scene.parameters(), scene.generated()));
+        if (generatorAssisted) {
+            SceneFormula.Candidate scene = SceneFormula.fit(input, offset, length);
+            if (scene != null) {
+                models.add(new Model(FAMILY_SCENE, 0, 0, 0, null, scene.packedIndex(),
+                        0, 0, scene.parameters(), scene.generated()));
+            }
         }
         SceneDiscoveryFormula.Candidate discovered = SceneDiscoveryFormula.fit(input, offset, length);
         if (discovered != null) {
@@ -1692,7 +1699,11 @@ final class SphereFormulaCodec {
     }
 
     static FormulaAnalysis analyze(byte[] input, int mapId) throws IOException {
-        byte[] payload = compress(input, mapId);
+        return analyze(input, mapId, false);
+    }
+
+    static FormulaAnalysis analyze(byte[] input, int mapId, boolean generatorAssisted) throws IOException {
+        byte[] payload = compress(input, mapId, generatorAssisted);
         SphereFixedGeometry.Geometry geometry = SphereFixedGeometry.geometry(mapId);
         DataInputStream stream = new DataInputStream(new ByteArrayInputStream(payload));
         int blockCount = readVarInt(stream);
@@ -1718,7 +1729,7 @@ final class SphereFormulaCodec {
             int totalBytes = blockStart - stream.available();
             Measurement measurement = measureBlock(input, offset, length, model, geometry);
             List<FormulaAnalysis.CandidateAnalysis> candidates = analyzeCandidates(
-                    input, offset, length, geometry, family, residualKind, parameterText(model));
+                    input, offset, length, geometry, family, residualKind, parameterText(model), generatorAssisted);
             blocks.add(new FormulaAnalysis.BlockAnalysis(
                     index, offset, length, family, familyName(family), residualKind,
                     residualName(residualKind), parameterText(model), parameterBytes, residualBytes, totalBytes,
@@ -1740,11 +1751,12 @@ final class SphereFormulaCodec {
             SphereFixedGeometry.Geometry geometry,
             int selectedFamily,
             int selectedResidual,
-            String selectedParameters
+            String selectedParameters,
+            boolean generatorAssisted
     ) throws IOException {
         List<Model> models = new ArrayList<>();
         models.add(RANKS);
-        models.addAll(fitModels(input, offset, length, geometry));
+        models.addAll(fitModels(input, offset, length, geometry, generatorAssisted));
         List<FormulaAnalysis.CandidateAnalysis> candidates = new ArrayList<>(models.size());
         for (Model model : models) {
             byte[] encoded = encodeBlock(input, offset, length, model, geometry, false);

@@ -2,6 +2,8 @@
 
 Корпус содержит 24 файла: 17 исходных и 7 процедурных. Он предназначен не для демонстрации заранее желаемого результата, а для выявления сильных и слабых сторон кодека.
 
+Основной `report` и AUTO не используют generator-assisted family 12. Процедурные `images/scene.bmp` и `images/noise.bmp` остаются в общем corpus как обычные входные байты, но их known-generator результаты 3180/3291 байта измеряются только отдельным `sphere-formula-oracle`/`formula-oracle-report` и не входят в общий headline. Исторический oracle-inclusive замер сохранён в `reports/corpus-report-oracle-inclusive-historical.md` с явной маркировкой.
+
 ## Группы
 
 - `text/natural-en.txt` — естественный английский текст, Pride and Prejudice, Project Gutenberg, https://www.gutenberg.org/cache/epub/1342/pg1342.txt;

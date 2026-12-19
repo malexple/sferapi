@@ -1,0 +1,22 @@
+file,block,offset,length,family_id,family,residual_kind,residual,parameters,parameter_bytes,residual_bytes,total_bytes,selected
+"variable-even.bin",0,0,102,14,"pi-helix-var",0,"zero","prefix=4096; variable=1/2; helix=4x4; path=linear; I0=17; steps=13,0,0; tokens=60; streamBytes=8",16,0,19,true
+"variable-even.bin",0,0,102,0,"ranks",1,"arithmetic","—",0,103,107,false
+"variable-even.bin",0,0,102,5,"linear",1,"arithmetic","a=12; b=118; seed=49",3,102,109,false
+"variable-even.bin",0,0,102,5,"linear",1,"arithmetic","a=3; b=138; seed=49",3,102,109,false
+"variable-even.bin",0,0,102,5,"linear",1,"arithmetic","a=73; b=255; seed=49",3,102,109,false
+"variable-even.bin",0,0,102,5,"linear",1,"arithmetic","a=87; b=136; seed=49",3,102,109,false
+"variable-even.bin",0,0,102,11,"ar2",1,"arithmetic","a1=-2608; a2=335; b=2242810; seeds=49,152",10,100,114,false
+"variable-even.bin",0,0,102,11,"ar2",1,"arithmetic","a1=-5415; a2=-16384; b=4177920; seeds=49,152",10,101,115,false
+"variable-even.bin",0,0,102,13,"pi-helix",2,"flagged","prefix=4096; helix=4x4; path=linear; I0=17; steps=13,0,0; correctionBytes=48",56,63,123,false
+"variable-even.bin",0,0,102,4,"period",3,"contextual","p=50",51,69,124,false
+"variable-even.bin",0,0,102,4,"period",2,"flagged","p=45",46,76,126,false
+"variable-odd.bin",0,0,103,14,"pi-helix-var",0,"zero","prefix=4096; variable=1/2; helix=4x4; path=linear; I0=17; steps=13,0,0; tokens=61; streamBytes=8",16,0,19,true
+"variable-odd.bin",0,0,103,0,"ranks",1,"arithmetic","—",0,104,108,false
+"variable-odd.bin",0,0,103,5,"linear",1,"arithmetic","a=12; b=118; seed=49",3,103,110,false
+"variable-odd.bin",0,0,103,5,"linear",1,"arithmetic","a=3; b=138; seed=49",3,103,110,false
+"variable-odd.bin",0,0,103,5,"linear",1,"arithmetic","a=73; b=255; seed=49",3,103,110,false
+"variable-odd.bin",0,0,103,5,"linear",1,"arithmetic","a=87; b=136; seed=49",3,103,110,false
+"variable-odd.bin",0,0,103,11,"ar2",1,"arithmetic","a1=-2614; a2=632; b=2227708; seeds=49,152",10,102,116,false
+"variable-odd.bin",0,0,103,11,"ar2",1,"arithmetic","a1=-5517; a2=-16384; b=4177920; seeds=49,152",10,102,116,false
+"variable-odd.bin",0,0,103,4,"period",3,"contextual","p=49",50,70,124,false
+"variable-odd.bin",0,0,103,4,"period",3,"contextual","p=45",46,77,127,false

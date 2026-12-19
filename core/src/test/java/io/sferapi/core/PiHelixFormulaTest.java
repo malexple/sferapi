@@ -108,6 +108,25 @@ class PiHelixFormulaTest {
     }
 
     @Test
+    void variableLengthBlocksRecoverEvenAndOddFiles() throws Exception {
+        for (boolean odd : new boolean[] {false, true}) {
+            byte[] input = variablePath(odd);
+            PiHelixFormula.Candidate candidate = PiHelixFormula.fitVariable(input, 0, input.length);
+            assertNotNull(candidate);
+            assertArrayEquals(input, candidate.generated());
+            assertArrayEquals(input, PiHelixFormula.restoreVariable(candidate.serialized(), input.length).generated());
+
+            byte[] payload = SphereFormulaCodec.compress(input, 0);
+            FormulaAnalysis analysis = SparCodec.analyzeFormula(input, 0);
+            assertArrayEquals(input, SphereFormulaCodec.decompress(payload, 0, input.length));
+            assertEquals("pi-helix-var", analysis.blocks().getFirst().family());
+            assertEquals(0, analysis.residualBytes());
+            assertTrue(analysis.archiveBytes() <= 48,
+                    "variable archive was " + analysis.archiveBytes() + " bytes");
+        }
+    }
+
+    @Test
     void pathLeavingPrefixUsesFallbackInsteadOfOversizedCorrection() throws Exception {
         byte[] input = new byte[512];
         for (int token = 0; token < 256; token++) {
@@ -165,6 +184,25 @@ class PiHelixFormulaTest {
         return result;
     }
 
+    private static byte[] variablePath(boolean odd) {
+        java.io.ByteArrayOutputStream output = new java.io.ByteArrayOutputStream();
+        int blocks = odd ? 61 : 60;
+        for (int token = 0; token < blocks; token++) {
+            int byteLength;
+            if (odd && token == blocks - 1) {
+                byteLength = 1;
+            } else {
+                byteLength = token < 8 || (token - 8) % 3 != 0 ? 2 : 1;
+            }
+            int value = tokenAt(17 + token * 13L, byteLength);
+            if (byteLength == 2) {
+                output.write(value >>> 8);
+            }
+            output.write(value);
+        }
+        return output.toByteArray();
+    }
+
     private static int absentToken() {
         String prefix = PiHelixFormula.prefixDigitsForTest();
         for (int token = 0; token <= 0xFFFF; token++) {
@@ -176,7 +214,11 @@ class PiHelixFormulaTest {
     }
 
     private static int tokenAt(long index) {
-        return Integer.parseInt(PiHex.hexDigits(Math.toIntExact(index), 4), 16);
+        return tokenAt(index, 2);
+    }
+
+    private static int tokenAt(long index, int byteLength) {
+        return Integer.parseInt(PiHex.hexDigits(Math.toIntExact(index), byteLength * 2), 16);
     }
 
     private static java.nio.file.Path bmpPath() {

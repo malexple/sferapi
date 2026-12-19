@@ -8,6 +8,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -29,6 +30,10 @@ final class PiHelixFormula {
     private static final int INITIAL_BEAM_WIDTH = 64;
     private static final int OCCURRENCE_BRANCHES = 4;
     private static final int FINALISTS = 8;
+    private static final int VARIABLE_PATHS = 8;
+    private static final int VARIABLE_OFFSET_BEAM = 4;
+    private static final int VARIABLE_BRANCHES_PER_LENGTH = 3;
+    private static final int VARIABLE_LENGTH_CLASSES = 2;
     private static final double LOG_2 = 0.6931471805599453;
 
     private PiHelixFormula() {
@@ -77,6 +82,34 @@ final class PiHelixFormula {
             Candidate candidate = build(prefix, tokens, state);
             if (best == null || candidate.score() < best.score()) {
                 best = candidate;
+            }
+        }
+        return best;
+    }
+
+    /** Variable one/two-byte blocks with an offset-synchronous segmentation beam. */
+    static Candidate fitVariable(byte[] input, int offset, int length) {
+        if (offset != 0 || length != input.length || length < 16 || length > MAXIMUM_INPUT) {
+            return null;
+        }
+        Prefix prefix = PrefixHolder.INSTANCE;
+        int anchorCount = length / BYTES_PER_TOKEN;
+        int[] anchors = new int[anchorCount];
+        for (int index = 0; index < anchorCount; index++) {
+            anchors[index] = (Byte.toUnsignedInt(input[index * 2]) << 8)
+                    | Byte.toUnsignedInt(input[index * 2 + 1]);
+        }
+        List<HelixPath> paths = seedPaths(prefix, anchors);
+        paths.sort(Comparator.comparingDouble((HelixPath path) -> probeScore(prefix, anchors, path))
+                .thenComparing(PiHelixFormula::comparePaths));
+        Candidate best = null;
+        for (HelixPath path : paths.subList(0, Math.min(VARIABLE_PATHS, paths.size()))) {
+            VariableState state = searchVariable(prefix, input, path);
+            if (state != null) {
+                Candidate candidate = buildVariable(prefix, input, state);
+                if (best == null || candidate.score() < best.score()) {
+                    best = candidate;
+                }
             }
         }
         return best;
@@ -216,6 +249,35 @@ final class PiHelixFormula {
         return comparison != 0 ? comparison : Integer.compare(left.stepG(), right.stepG());
     }
 
+    private static VariableState searchVariable(Prefix prefix, byte[] input, HelixPath path) {
+        @SuppressWarnings("unchecked")
+        List<VariableBranch>[] incoming = new List[input.length + 1];
+        for (int index = 0; index <= input.length; index++) {
+            incoming[index] = new ArrayList<>();
+        }
+        for (int offset = 0; offset <= input.length; offset++) {
+            List<VariableState> states = new ArrayList<>(VARIABLE_OFFSET_BEAM);
+            if (offset == 0) {
+                states.add(new VariableState(path));
+            } else {
+                incoming[offset].sort(Comparator.comparingDouble(VariableBranch::score)
+                        .thenComparingInt(VariableBranch::lengthClass)
+                        .thenComparingInt(VariableBranch::symbol));
+                for (VariableBranch branch : incoming[offset].subList(0,
+                        Math.min(VARIABLE_OFFSET_BEAM, incoming[offset].size()))) {
+                    states.add(new VariableState(branch));
+                }
+            }
+            if (offset == input.length) {
+                return states.isEmpty() ? null : states.getFirst();
+            }
+            for (VariableState state : states) {
+                state.addBranches(prefix, input, offset, incoming);
+            }
+        }
+        return null;
+    }
+
     static Restored restore(byte[] serialized, int expectedSize) throws IOException {
         if (serialized.length == 0 || serialized.length > MAXIMUM_SERIALIZED_MODEL
                 || expectedSize < 0 || (expectedSize & 1) != 0
@@ -288,6 +350,79 @@ final class PiHelixFormula {
         return new Restored(parameters, generated);
     }
 
+    static Restored restoreVariable(byte[] serialized, int expectedSize) throws IOException {
+        if (serialized.length == 0 || serialized.length > MAXIMUM_SERIALIZED_MODEL
+                || expectedSize <= 0 || expectedSize > MAXIMUM_INPUT) {
+            throw new IOException("Invalid variable pi-helix model size");
+        }
+        DataInputStream input = new DataInputStream(new ByteArrayInputStream(serialized));
+        int marker = input.readUnsignedByte();
+        int spirals = readVarInt(input);
+        int positions = readVarInt(input);
+        int formula = input.readUnsignedByte();
+        if (marker != 0 || spirals != LOCAL_SPIRALS || positions != LOCAL_POSITIONS
+                || formula < FORMULA_FLAT || formula > FORMULA_INDEPENDENT) {
+            throw new IOException("Unsupported variable pi-helix geometry");
+        }
+        int initial = readVarInt(input);
+        int stepA;
+        int stepB = 0;
+        int stepG = 0;
+        if (formula == FORMULA_FLAT) {
+            stepA = readSignedVarInt(input);
+        } else {
+            stepA = readVarInt(input);
+            stepB = readVarInt(input);
+            stepG = readSignedVarInt(input);
+            if (stepA >= positions || stepB >= spirals) {
+                throw new IOException("Invalid variable pi-helix phase step");
+            }
+        }
+        int streamLength = readVarInt(input);
+        if (streamLength <= 0 || streamLength != input.available()) {
+            throw new IOException("Invalid variable pi-helix stream");
+        }
+        ArithmeticDecoder decoder = new ArithmeticDecoder(input.readNBytes(streamLength));
+        FrequencyTable lengths = new FrequencyTable(VARIABLE_LENGTH_CLASSES);
+        FrequencyTable flags = new FrequencyTable(2);
+        FrequencyTable values = new FrequencyTable(CORRECTION_SYMBOLS - 1);
+        byte[] generated = new byte[expectedSize];
+        int generatedOffset = 0;
+        int token = 0;
+        while (generatedOffset < expectedSize) {
+            int lengthClass = decoder.decode(lengths);
+            int byteLength = lengthClass + 1;
+            if (byteLength > expectedSize - generatedOffset) {
+                throw new IOException("Variable pi-helix block exceeds the output");
+            }
+            int nonzero = decoder.decode(flags);
+            int symbol = nonzero == 0 ? 0 : decoder.decode(values) + 1;
+            long predicted = path(initial, formula, stepA, stepB, stepG, token);
+            long index = predicted + (symbol <= 1 ? 0 : unzigzag(symbol - 2));
+            if (!validVariableIndex(index, byteLength)) {
+                if (symbol == 1) {
+                    index = 0;
+                } else {
+                    throw new IOException("Variable pi-helix index outside the prefix");
+                }
+            }
+            long value = tokenAt(PiHex.hexDigits(Math.toIntExact(index), byteLength * 2));
+            writeToken(generated, generatedOffset, byteLength, value);
+            generatedOffset += byteLength;
+            token++;
+        }
+        int[] parameters = {0, spirals, positions, formula, initial, stepA, stepB, stepG,
+                streamLength, 0, token};
+        return new Restored(parameters, generated);
+    }
+
+    static String describeVariable(int[] p) {
+        return "prefix=" + PREFIX_DIGITS + "; variable=1/2; helix=" + p[1] + "x" + p[2]
+                + "; path=" + (p[3] == FORMULA_FLAT ? "linear" : "independent")
+                + "; I0=" + p[4] + "; steps=" + p[5] + "," + p[6] + "," + p[7]
+                + "; tokens=" + p[10] + "; streamBytes=" + p[8];
+    }
+
     static String prefixDigitsForTest() {
         return PrefixHolder.INSTANCE.digits;
     }
@@ -350,6 +485,82 @@ final class PiHelixFormula {
                 encodedCorrections.length, literals};
         byte[] serialized = serialize(parameters, encodedCorrections);
         return new Candidate(serialized, parameters, generated, serialized.length + literals * 3);
+    }
+
+    private static Candidate buildVariable(Prefix prefix, byte[] input, VariableState state) {
+        int tokenCount = state.tokenIndex;
+        int[] lengthClasses = new int[tokenCount];
+        int[] symbols = new int[tokenCount];
+        VariableState cursor = state;
+        for (int token = tokenCount - 1; token >= 0; token--) {
+            lengthClasses[token] = cursor.lengthClass;
+            symbols[token] = cursor.symbol;
+            cursor = cursor.parent;
+        }
+        ArithmeticEncoder encoder = new ArithmeticEncoder();
+        FrequencyTable lengths = new FrequencyTable(VARIABLE_LENGTH_CLASSES);
+        FrequencyTable flags = new FrequencyTable(2);
+        FrequencyTable values = new FrequencyTable(CORRECTION_SYMBOLS - 1);
+        byte[] generated = new byte[input.length];
+        int inputOffset = 0;
+        int literalBytes = 0;
+        for (int token = 0; token < tokenCount; token++) {
+            int lengthClass = lengthClasses[token];
+            int byteLength = lengthClass + 1;
+            int symbol = symbols[token];
+            long predicted = path(state.path, token);
+            encoder.encode(lengths, lengthClass);
+            encoder.encode(flags, symbol == 0 ? 0 : 1);
+            if (symbol != 0) {
+                encoder.encode(values, symbol - 1);
+            }
+            if (symbol == 1) {
+                literalBytes += byteLength;
+                long safe = validVariableIndex(predicted, byteLength) ? predicted : 0;
+                long value = prefix.tokenAt((int) safe, byteLength * 2);
+                writeToken(generated, inputOffset, byteLength, value);
+            } else {
+                long index = predicted + (symbol == 0 ? 0 : unzigzag(symbol - 2));
+                long expected = inputToken(input, inputOffset, byteLength);
+                if (!validVariableIndex(index, byteLength)
+                        || prefix.tokenAt((int) index, byteLength * 2) != expected) {
+                    throw new IllegalStateException("Invalid variable-beam history");
+                }
+                System.arraycopy(input, inputOffset, generated, inputOffset, byteLength);
+            }
+            inputOffset += byteLength;
+        }
+        byte[] stream = encoder.finish();
+        int[] parameters = {0, LOCAL_SPIRALS, LOCAL_POSITIONS, state.path.formula(), state.path.initial(),
+                state.path.stepA(), state.path.stepB(), state.path.stepG(), stream.length,
+                literalBytes, tokenCount};
+        byte[] serialized = serializeVariable(parameters, stream);
+        return new Candidate(serialized, parameters, generated, serialized.length + literalBytes);
+    }
+
+    private static byte[] serializeVariable(int[] p, byte[] stream) {
+        try {
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            DataOutputStream output = new DataOutputStream(bytes);
+            output.writeByte(0);
+            writeVarInt(output, p[1]);
+            writeVarInt(output, p[2]);
+            output.writeByte(p[3]);
+            writeVarInt(output, p[4]);
+            if (p[3] == FORMULA_FLAT) {
+                writeSignedVarInt(output, p[5]);
+            } else {
+                writeVarInt(output, p[5]);
+                writeVarInt(output, p[6]);
+                writeSignedVarInt(output, p[7]);
+            }
+            writeVarInt(output, stream.length);
+            output.write(stream);
+            output.flush();
+            return bytes.toByteArray();
+        } catch (IOException exception) {
+            throw new IllegalStateException("In-memory variable pi-helix serialization failed", exception);
+        }
     }
 
     private static byte[] serialize(int[] p, byte[] corrections) {
@@ -441,6 +652,24 @@ final class PiHelixFormula {
         return (value >>> 1) ^ -(value & 1);
     }
 
+    private static boolean validVariableIndex(long index, int byteLength) {
+        return index >= 0 && index <= PREFIX_DIGITS - byteLength * 2;
+    }
+
+    private static long inputToken(byte[] input, int offset, int byteLength) {
+        long value = 0;
+        for (int index = 0; index < byteLength; index++) {
+            value = (value << 8) | Byte.toUnsignedInt(input[offset + index]);
+        }
+        return value;
+    }
+
+    private static void writeToken(byte[] output, int offset, int byteLength, long value) {
+        for (int part = 0; part < byteLength; part++) {
+            output[offset + part] = (byte) (value >>> ((byteLength - 1 - part) * 8));
+        }
+    }
+
     private static int tokenAt(String digits) {
         int value = 0;
         for (int index = 0; index < digits.length(); index++) {
@@ -479,6 +708,131 @@ final class PiHelixFormula {
             }
         }
         throw new IOException("Oversized pi-helix varint");
+    }
+
+    private record VariableBranch(VariableState parent, int lengthClass, int symbol,
+                                  double bits, int literalBytes) {
+        private double score() {
+            return bits + literalBytes * 8.0;
+        }
+    }
+
+    private static final class VariableState {
+        private final HelixPath path;
+        private final VariableState parent;
+        private final int lengthClass;
+        private final int symbol;
+        private final int tokenIndex;
+        private final FrequencyTable lengths;
+        private final FrequencyTable flags;
+        private final FrequencyTable values;
+        private final double bits;
+        private final int literalBytes;
+
+        private VariableState(HelixPath path) {
+            this.path = path;
+            parent = null;
+            lengthClass = -1;
+            symbol = -1;
+            tokenIndex = 0;
+            lengths = new FrequencyTable(VARIABLE_LENGTH_CLASSES);
+            flags = new FrequencyTable(2);
+            values = new FrequencyTable(CORRECTION_SYMBOLS - 1);
+            bits = 0.0;
+            literalBytes = 0;
+        }
+
+        private VariableState(VariableBranch branch) {
+            parent = branch.parent();
+            path = parent.path;
+            lengthClass = branch.lengthClass();
+            symbol = branch.symbol();
+            tokenIndex = parent.tokenIndex + 1;
+            lengths = new FrequencyTable(parent.lengths);
+            flags = new FrequencyTable(parent.flags);
+            values = new FrequencyTable(parent.values);
+            bits = branch.bits();
+            literalBytes = branch.literalBytes();
+            lengths.update(lengthClass);
+            int nonzero = symbol == 0 ? 0 : 1;
+            flags.update(nonzero);
+            if (symbol != 0) {
+                values.update(symbol - 1);
+            }
+        }
+
+        private void addBranches(Prefix prefix, byte[] input, int offset,
+                                 List<VariableBranch>[] incoming) {
+            for (int currentLength = 0; currentLength < VARIABLE_LENGTH_CLASSES; currentLength++) {
+                int byteLength = currentLength + 1;
+                if (byteLength > input.length - offset) {
+                    continue;
+                }
+                long predicted = path(path, tokenIndex);
+                long tokenValue = inputToken(input, offset, byteLength);
+                int[] occurrences = prefix.occurrences(tokenValue, byteLength * 2);
+                List<Integer> symbols = new ArrayList<>();
+                if (occurrences != null) {
+                    int insertion = lowerBound(occurrences, predicted);
+                    if (insertion < occurrences.length) {
+                        addSymbol(symbols, correctionSymbol(occurrences[insertion], predicted));
+                    }
+                    if (insertion > 0) {
+                        addSymbol(symbols, correctionSymbol(occurrences[insertion - 1], predicted));
+                    }
+                    addSymbol(symbols, correctionSymbol(nearest(occurrences, predicted), predicted));
+                    int cheapest = -1;
+                    double cheapestCost = Double.POSITIVE_INFINITY;
+                    for (int occurrence : occurrences) {
+                        int candidate = correctionSymbol(occurrence, predicted);
+                        if (candidate >= 0) {
+                            double cost = incrementalCost(currentLength, candidate);
+                            if (cost < cheapestCost) {
+                                cheapestCost = cost;
+                                cheapest = candidate;
+                            }
+                        }
+                    }
+                    if (cheapest >= 0) {
+                        addSymbol(symbols, cheapest);
+                    }
+                }
+                List<VariableBranch> local = new ArrayList<>(symbols.size() + 1);
+                for (int candidate : symbols) {
+                    local.add(branch(currentLength, candidate));
+                }
+                local.add(branch(currentLength, 1));
+                local.sort(Comparator.comparingDouble(VariableBranch::score)
+                        .thenComparingInt(VariableBranch::symbol));
+                incoming[offset + byteLength].addAll(local.subList(0,
+                        Math.min(VARIABLE_BRANCHES_PER_LENGTH, local.size())));
+            }
+        }
+
+        private VariableBranch branch(int currentLength, int correction) {
+            return new VariableBranch(this, currentLength, correction,
+                    bits + incrementalCost(currentLength, correction),
+                    literalBytes + (correction == 1 ? currentLength + 1 : 0));
+        }
+
+        private double incrementalCost(int currentLength, int correction) {
+            double cost = bitCost(lengths, currentLength) + bitCost(flags, correction == 0 ? 0 : 1);
+            return correction == 0 ? cost : cost + bitCost(values, correction - 1);
+        }
+
+        private static int correctionSymbol(int occurrence, long predicted) {
+            long delta = occurrence - predicted;
+            if (delta < -PREFIX_DIGITS || delta > PREFIX_DIGITS) {
+                return -1;
+            }
+            return delta == 0 ? 0 : zigzag(Math.toIntExact(delta)) + 2;
+        }
+
+        private static void addSymbol(List<Integer> symbols, int candidate) {
+            if (candidate >= 0 && !symbols.contains(candidate)) {
+                symbols.add(candidate);
+            }
+        }
     }
 
     private record HelixPath(int formula, int initial, int stepA, int stepB, int stepG) {
@@ -607,6 +961,7 @@ final class PiHelixFormula {
     private static final class Prefix {
         private final String digits;
         private final int[][] occurrences = new int[1 << 16][];
+        private final LengthIndex shortTokens;
 
         private Prefix() {
             StringBuilder text = new StringBuilder(PREFIX_DIGITS);
@@ -628,6 +983,17 @@ final class PiHelixFormula {
                 int token = tokenAt(index);
                 occurrences[token][counts[token]++] = index;
             }
+            shortTokens = new LengthIndex(2);
+        }
+
+        private int[] occurrences(long token, int hexDigits) {
+            if (hexDigits == HEX_PER_TOKEN) {
+                return occurrences[(int) token];
+            }
+            if (hexDigits == 2) {
+                return shortTokens.occurrences(token);
+            }
+            throw new IllegalArgumentException("Unsupported variable token length");
         }
 
         private int[] occurrences(int token) {
@@ -635,11 +1001,38 @@ final class PiHelixFormula {
         }
 
         private int tokenAt(int index) {
-            int value = 0;
-            for (int digit = 0; digit < HEX_PER_TOKEN; digit++) {
+            return (int) tokenAt(index, HEX_PER_TOKEN);
+        }
+
+        private long tokenAt(int index, int hexDigits) {
+            long value = 0;
+            for (int digit = 0; digit < hexDigits; digit++) {
                 value = (value << 4) | Character.digit(digits.charAt(index + digit), 16);
             }
             return value;
+        }
+
+        private final class LengthIndex {
+            private final HashMap<Long, int[]> positions = new HashMap<>();
+
+            private LengthIndex(int hexDigits) {
+                HashMap<Long, ArrayList<Integer>> lists = new HashMap<>();
+                for (int index = 0; index <= PREFIX_DIGITS - hexDigits; index++) {
+                    lists.computeIfAbsent(tokenAt(index, hexDigits), ignored -> new ArrayList<>()).add(index);
+                }
+                for (var entry : lists.entrySet()) {
+                    ArrayList<Integer> values = entry.getValue();
+                    int[] indices = new int[values.size()];
+                    for (int index = 0; index < indices.length; index++) {
+                        indices[index] = values.get(index);
+                    }
+                    positions.put(entry.getKey(), indices);
+                }
+            }
+
+            private int[] occurrences(long token) {
+                return positions.get(token);
+            }
         }
     }
 }

@@ -19,6 +19,8 @@ final class SceneRegionFormula {
     private static final int MAX_BYTES = 2_000_000;
     private static final int LEAF_PARAMETER_BYTES = 3 * FEATURES * 4;
     private static final int SPLIT_MARGIN_BYTES = 24;
+    private static final int[] MIX_DENOMINATORS = {35, 70, 140};
+    private static final int[] MIX_PERIODS = {2, 4, 8, 16};
 
     private SceneRegionFormula() {
     }
@@ -54,6 +56,35 @@ final class SceneRegionFormula {
     static String describe(int[] parameters) {
         return "size=" + parameters[0] + "x" + parameters[1]
                 + "; regions=" + parameters[2] + "; depth=" + parameters[3];
+    }
+
+    static Candidate fitMixed(byte[] input, int offset, int length) {
+        Bmp bmp = Bmp.parse(input);
+        if (bmp == null || offset != 0 || length != input.length) {
+            return null;
+        }
+        Node root = buildNode(bmp, 0, 0, bmp.width, bmp.height, 0);
+        mixLeaves(bmp, root);
+        byte[] serialized = serializeMixed(new Definition(bmp, root));
+        int[] summary = {bmp.width, bmp.height, root.leafCount(), root.treeDepth(),
+                countModes(root, true), countModes(root, false)};
+        return new Candidate(serialized, summary, render(new Definition(bmp, root)));
+    }
+
+    static Restored restoreMixed(byte[] serialized, int expectedSize) throws IOException {
+        Definition definition = parseMixed(serialized);
+        byte[] generated = render(definition);
+        if (generated.length != expectedSize) {
+            throw new IOException("Mixed regional scene dimensions do not match the block");
+        }
+        return new Restored(new int[] {definition.bmp.width, definition.bmp.height,
+                definition.root.leafCount(), definition.root.treeDepth(),
+                countModes(definition.root, true), countModes(definition.root, false)}, generated);
+    }
+
+    static String describeMixed(int[] p) {
+        return "size=" + p[0] + "x" + p[1] + "; regions=" + p[2] + "; depth=" + p[3]
+                + "; harmonicChannels=" + p[4] + "; periodChannels=" + p[5];
     }
 
     private static Node buildNode(Bmp bmp, int x0, int y0, int x1, int y1, int depth) {
@@ -120,7 +151,7 @@ final class SceneRegionFormula {
             }
             solution = solve(normal);
             if (solution == null) {
-                return new Channel(new int[FEATURES]);
+                return new Channel(0, 0, new int[FEATURES]);
             }
             if (iteration == 0) {
                 double[] errors = new double[targets.size()];
@@ -141,7 +172,120 @@ final class SceneRegionFormula {
             quantized[index] = (int) Math.max(-16_777_216, Math.min(16_777_215,
                     Math.round(solution[index] * SCALE)));
         }
-        return new Channel(quantized);
+        return new Channel(0, 0, quantized);
+    }
+
+    private static void mixLeaves(Bmp bmp, Node node) {
+        if (node.children != null) {
+            for (Node child : node.children) {
+                mixLeaves(bmp, child);
+            }
+            return;
+        }
+        for (int channel = 0; channel < 3; channel++) {
+            Channel original = node.channels[channel];
+            Channel best = original;
+            double bestScore = residualCost(bmp, node) + mixedParameterBytes(node.channels);
+            for (int mode = 1; mode <= 4; mode++) {
+                for (int denominator : MIX_DENOMINATORS) {
+                    Channel candidate = fitHarmonic(bmp, node, channel, mode, denominator);
+                    if (candidate != null) {
+                        node.channels[channel] = candidate;
+                        double score = residualCost(bmp, node) + mixedParameterBytes(node.channels);
+                        if (score + 2 < bestScore) {
+                            best = candidate;
+                            bestScore = score;
+                        }
+                    }
+                }
+            }
+            for (int mode = 5; mode <= 6; mode++) {
+                for (int period : MIX_PERIODS) {
+                    Channel candidate = fitPeriod(bmp, node, channel, mode, period);
+                    node.channels[channel] = candidate;
+                    double score = residualCost(bmp, node) + mixedParameterBytes(node.channels);
+                    if (score + 2 < bestScore) {
+                        best = candidate;
+                        bestScore = score;
+                    }
+                }
+            }
+            node.channels[channel] = best;
+        }
+    }
+
+    private static int mixedParameterBytes(Channel[] channels) {
+        int bytes = 0;
+        for (Channel channel : channels) {
+            bytes += channel.coefficients.length * 4 + (channel.mode == 0 ? 0 : 2);
+        }
+        return bytes;
+    }
+
+    private static Channel fitHarmonic(Bmp bmp, Node node, int channel, int mode, int denominator) {
+        int stepX = Math.max(1, (node.x1 - node.x0) / 32);
+        int stepY = Math.max(1, (node.y1 - node.y0) / 32);
+        double[][] normal = new double[8][9];
+        for (int y = node.y0; y < node.y1; y += stepY) {
+            for (int x = node.x0; x < node.x1; x += stepX) {
+                double[] row = features(mode, denominator, x - node.x0, y - node.y0,
+                        node.x1 - node.x0, node.y1 - node.y0);
+                double target = bmp.channel(x, y, channel);
+                for (int left = 0; left < 8; left++) {
+                    for (int right = 0; right < 8; right++) {
+                        normal[left][right] += row[left] * row[right];
+                    }
+                    normal[left][8] += row[left] * target;
+                }
+            }
+        }
+        double[] solution = solve(normal);
+        if (solution == null) {
+            return null;
+        }
+        int[] quantized = new int[8];
+        for (int index = 0; index < 8; index++) {
+            quantized[index] = (int) Math.max(-16_777_216, Math.min(16_777_215,
+                    Math.round(solution[index] * SCALE)));
+        }
+        return new Channel(mode, denominator, quantized);
+    }
+
+    private static Channel fitPeriod(Bmp bmp, Node node, int channel, int mode, int period) {
+        long[] sums = new long[period];
+        int[] counts = new int[period];
+        for (int y = node.y0; y < node.y1; y++) {
+            for (int x = node.x0; x < node.x1; x++) {
+                int localX = x - node.x0;
+                int localY = y - node.y0;
+                int phase = mode == 5 ? localX % period : localY % period;
+                sums[phase] += bmp.channel(x, y, channel);
+                counts[phase]++;
+            }
+        }
+        int[] template = new int[period];
+        for (int phase = 0; phase < period; phase++) {
+            template[phase] = counts[phase] == 0 ? 0 : (int) Math.round((double) sums[phase] / counts[phase]);
+        }
+        return new Channel(mode, period, template);
+    }
+
+    private static int countModes(Node node, boolean harmonic) {
+        if (node.children != null) {
+            int count = 0;
+            for (Node child : node.children) {
+                count += countModes(child, harmonic);
+            }
+            return count;
+        }
+        int count = 0;
+        for (Channel channel : node.channels) {
+            if (harmonic && channel.mode >= 1 && channel.mode <= 4
+                    || !harmonic && channel.mode >= 5) {
+                count++;
+            }
+        }
+        return count;
     }
 
     private static double residualCost(Bmp bmp, Node node) {
@@ -149,7 +293,7 @@ final class SceneRegionFormula {
         for (int y = node.y0; y < node.y1; y++) {
             for (int x = node.x0; x < node.x1; x++) {
                 for (int channel = 0; channel < 3; channel++) {
-                    int prediction = clamp((int) evaluate(node.channels[channel].coefficients,
+                    int prediction = clamp((int) evaluate(node.channels[channel],
                             x - node.x0, y - node.y0, node.x1 - node.x0, node.y1 - node.y0));
                     int residual = (bmp.channel(x, y, channel) - prediction) & 0xFF;
                     histogram[residual]++;
@@ -182,19 +326,40 @@ final class SceneRegionFormula {
         return value;
     }
 
-    private static double evaluate(int[] coefficients, int x, int y, int width, int height) {
-        double[] features = features(x, y, width, height);
+    private static double evaluate(Channel channel, int x, int y, int width, int height) {
+        if (channel.mode == 5 || channel.mode == 6) {
+            int phase = channel.mode == 5 ? Math.floorMod(x, channel.denominator)
+                    : Math.floorMod(y, channel.denominator);
+            return channel.coefficients[phase];
+        }
+        double[] features = features(channel.mode, channel.denominator, x, y, width, height);
         double value = 0.0;
-        for (int index = 0; index < FEATURES; index++) {
-            value += features[index] * coefficients[index] / SCALE;
+        for (int index = 0; index < channel.coefficients.length; index++) {
+            value += features[index] * channel.coefficients[index] / SCALE;
         }
         return value;
     }
 
+    private static double[] features(int mode, int denominator, int x, int y, int width, int height) {
+        double[] base = features(x, y, width, height);
+        if (mode == 0 || mode >= 5) {
+            return base;
+        }
+        double phase = switch (mode) {
+            case 1 -> x / (double) denominator;
+            case 2 -> y / (double) denominator;
+            case 3 -> (x + y) / (double) denominator;
+            default -> (x - y) / (double) denominator;
+        };
+        return new double[] {base[0], base[1], base[2], base[3], base[4], base[5],
+                StrictMath.sin(phase), StrictMath.cos(phase)};
+    }
+
     private static double[] solve(double[][] augmented) {
-        for (int column = 0; column < FEATURES; column++) {
+        int size = augmented.length;
+        for (int column = 0; column < size; column++) {
             int pivot = column;
-            for (int row = column + 1; row < FEATURES; row++) {
+            for (int row = column + 1; row < size; row++) {
                 if (Math.abs(augmented[row][column]) > Math.abs(augmented[pivot][column])) {
                     pivot = row;
                 }
@@ -206,22 +371,22 @@ final class SceneRegionFormula {
             augmented[column] = augmented[pivot];
             augmented[pivot] = temporary;
             double divisor = augmented[column][column];
-            for (int entry = column; entry <= FEATURES; entry++) {
+            for (int entry = column; entry <= size; entry++) {
                 augmented[column][entry] /= divisor;
             }
-            for (int row = 0; row < FEATURES; row++) {
+            for (int row = 0; row < size; row++) {
                 if (row == column) {
                     continue;
                 }
                 double factor = augmented[row][column];
-                for (int entry = column; entry <= FEATURES; entry++) {
+                for (int entry = column; entry <= size; entry++) {
                     augmented[row][entry] -= factor * augmented[column][entry];
                 }
             }
         }
-        double[] result = new double[FEATURES];
-        for (int index = 0; index < FEATURES; index++) {
-            result[index] = augmented[index][FEATURES];
+        double[] result = new double[size];
+        for (int index = 0; index < size; index++) {
+            result[index] = augmented[index][size];
             if (!Double.isFinite(result[index]) || Math.abs(result[index]) > 1.0e7) {
                 return null;
             }
@@ -248,7 +413,7 @@ final class SceneRegionFormula {
             for (int x = node.x0; x < node.x1; x++) {
                 int position = bmp.pixelOffset(x, y);
                 for (int channel = 0; channel < 3; channel++) {
-                    int value = clamp((int) evaluate(node.channels[channel].coefficients,
+                    int value = clamp((int) evaluate(node.channels[channel],
                             x - node.x0, y - node.y0, node.x1 - node.x0, node.y1 - node.y0));
                     int bgr = channel == 0 ? 2 : channel == 1 ? 1 : 0;
                     output[position + bgr] = (byte) value;
@@ -288,6 +453,103 @@ final class SceneRegionFormula {
         }
     }
 
+    private static byte[] serializeMixed(Definition definition) {
+        try {
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            DataOutputStream output = new DataOutputStream(bytes);
+            writeVarInt(output, definition.bmp.width);
+            writeVarInt(output, definition.bmp.height);
+            output.write(definition.bmp.input, 0, HEADER_BYTES);
+            writeMixedNode(output, definition.root);
+            output.flush();
+            return bytes.toByteArray();
+        } catch (IOException exception) {
+            throw new IllegalStateException("In-memory mixed regional scene serialization failed", exception);
+        }
+    }
+
+    private static void writeMixedNode(DataOutputStream output, Node node) throws IOException {
+        if (node.children == null) {
+            output.writeByte(0);
+            for (Channel channel : node.channels) {
+                output.writeByte(channel.mode);
+                writeVarInt(output, channel.denominator);
+                output.writeByte(channel.coefficients.length);
+                for (int coefficient : channel.coefficients) {
+                    output.writeInt(coefficient);
+                }
+            }
+            return;
+        }
+        output.writeByte(1);
+        for (Node child : node.children) {
+            writeMixedNode(output, child);
+        }
+    }
+
+    private static Definition parseMixed(byte[] serialized) throws IOException {
+        DataInputStream input = new DataInputStream(new ByteArrayInputStream(serialized));
+        int width = readVarInt(input);
+        int height = readVarInt(input);
+        byte[] header = input.readNBytes(HEADER_BYTES);
+        long rowStrideLong = ((width * 3L + 3) / 4) * 4;
+        long expected = HEADER_BYTES + rowStrideLong * height;
+        if (header.length != HEADER_BYTES || width <= 0 || height <= 0
+                || expected > MAX_BYTES || expected > Integer.MAX_VALUE) {
+            throw new IOException("Invalid mixed regional scene dimensions");
+        }
+        byte[] raw = new byte[(int) expected];
+        System.arraycopy(header, 0, raw, 0, HEADER_BYTES);
+        Bmp bmp = new Bmp(raw, width, height, (int) rowStrideLong);
+        NodeCounter counter = new NodeCounter();
+        Node root = readMixedNode(input, 0, 0, width, height, 0, counter);
+        if (input.available() != 0) {
+            throw new IOException("Trailing mixed regional scene bytes");
+        }
+        return new Definition(bmp, root);
+    }
+
+    private static Node readMixedNode(DataInputStream input, int x0, int y0, int x1, int y1,
+                                      int depth, NodeCounter counter) throws IOException {
+        if (++counter.count > MAX_NODES || depth > MAX_DEPTH) {
+            throw new IOException("Mixed regional scene tree is too large");
+        }
+        int type = input.readUnsignedByte();
+        if (type == 0) {
+            Channel[] channels = new Channel[3];
+            for (int channel = 0; channel < 3; channel++) {
+                int mode = input.readUnsignedByte();
+                int denominator = readVarInt(input);
+                int count = input.readUnsignedByte();
+                boolean valid = mode == 0 && denominator == 0 && count == FEATURES
+                        || mode >= 1 && mode <= 4 && denominator > 0 && count == 8
+                        || mode >= 5 && mode <= 6 && denominator > 0 && denominator <= 16
+                        && count == denominator;
+                if (!valid) {
+                    throw new IOException("Invalid mixed regional channel model");
+                }
+                int[] coefficients = new int[count];
+                for (int index = 0; index < count; index++) {
+                    coefficients[index] = input.readInt();
+                }
+                channels[channel] = new Channel(mode, denominator, coefficients);
+            }
+            return new Node(x0, y0, x1, y1, channels, null);
+        }
+        if (type != 1 || depth == MAX_DEPTH || x1 - x0 < 2 || y1 - y0 < 2) {
+            throw new IOException("Invalid mixed regional scene split");
+        }
+        int middleX = x0 + (x1 - x0) / 2;
+        int middleY = y0 + (y1 - y0) / 2;
+        Node[] children = {
+                readMixedNode(input, x0, y0, middleX, middleY, depth + 1, counter),
+                readMixedNode(input, middleX, y0, x1, middleY, depth + 1, counter),
+                readMixedNode(input, x0, middleY, middleX, y1, depth + 1, counter),
+                readMixedNode(input, middleX, middleY, x1, y1, depth + 1, counter)
+        };
+        return new Node(x0, y0, x1, y1, null, children);
+    }
+
     private static Definition parse(byte[] serialized) throws IOException {
         DataInputStream input = new DataInputStream(new ByteArrayInputStream(serialized));
         int width = readVarInt(input);
@@ -323,7 +585,7 @@ final class SceneRegionFormula {
                 for (int index = 0; index < FEATURES; index++) {
                     coefficients[index] = input.readInt();
                 }
-                channels[channel] = new Channel(coefficients);
+                channels[channel] = new Channel(0, 0, coefficients);
             }
             return new Node(x0, y0, x1, y1, channels, null);
         }
@@ -366,7 +628,7 @@ final class SceneRegionFormula {
         throw new IOException("Oversized regional scene varint");
     }
 
-    private record Channel(int[] coefficients) {
+    private record Channel(int mode, int denominator, int[] coefficients) {
     }
 
     private record Definition(Bmp bmp, Node root) {

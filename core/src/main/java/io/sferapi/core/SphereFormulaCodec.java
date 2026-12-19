@@ -35,6 +35,7 @@ final class SphereFormulaCodec {
     private static final int FAMILY_PI_HELIX_VARIABLE = 14;
     private static final int FAMILY_SCENE_DISCOVERY = 15;
     private static final int FAMILY_SCENE_REGIONS = 16;
+    private static final int FAMILY_SCENE_REGIONS_MIXED = 17;
     private static final int RESIDUAL_ZERO = 0;
     private static final int RESIDUAL_ARITHMETIC = 1;
     private static final int RESIDUAL_FLAGGED = 2;
@@ -278,6 +279,11 @@ final class SphereFormulaCodec {
         if (regions != null) {
             models.add(new Model(FAMILY_SCENE_REGIONS, 0, 0, 0, null, regions.serialized(),
                     0, 0, regions.parameters(), regions.generated()));
+        }
+        SceneRegionFormula.Candidate mixedRegions = SceneRegionFormula.fitMixed(input, offset, length);
+        if (mixedRegions != null) {
+            models.add(new Model(FAMILY_SCENE_REGIONS_MIXED, 0, 0, 0, null, mixedRegions.serialized(),
+                    0, 0, mixedRegions.parameters(), mixedRegions.generated()));
         }
         PiHelixFormula.Candidate helix = PiHelixFormula.fit(input, offset, length);
         if (helix != null) {
@@ -651,7 +657,7 @@ final class SphereFormulaCodec {
                     zero &= residual == 0;
                 }
             }
-            case FAMILY_LAG, FAMILY_SINE, FAMILY_SCENE, FAMILY_PI_HELIX, FAMILY_PI_HELIX_VARIABLE, FAMILY_SCENE_DISCOVERY, FAMILY_SCENE_REGIONS -> {
+            case FAMILY_LAG, FAMILY_SINE, FAMILY_SCENE, FAMILY_PI_HELIX, FAMILY_PI_HELIX_VARIABLE, FAMILY_SCENE_DISCOVERY, FAMILY_SCENE_REGIONS, FAMILY_SCENE_REGIONS_MIXED -> {
                 FrequencyTable[] tables = createTables(SYMBOLS, SYMBOLS);
                 for (int position = 0; position < length; position++) {
                     int predicted = flaggedPrediction(model, input, offset, position, 0);
@@ -737,7 +743,7 @@ final class SphereFormulaCodec {
                 }
                 return true;
             }
-            case FAMILY_LAG, FAMILY_SINE, FAMILY_SCENE, FAMILY_PI_HELIX, FAMILY_PI_HELIX_VARIABLE, FAMILY_SCENE_DISCOVERY, FAMILY_SCENE_REGIONS -> {
+            case FAMILY_LAG, FAMILY_SINE, FAMILY_SCENE, FAMILY_PI_HELIX, FAMILY_PI_HELIX_VARIABLE, FAMILY_SCENE_DISCOVERY, FAMILY_SCENE_REGIONS, FAMILY_SCENE_REGIONS_MIXED -> {
                 for (int position = 0; position < length; position++) {
                     if (flaggedPrediction(model, input, offset, position, 0)
                             != Byte.toUnsignedInt(input[offset + position])) {
@@ -780,7 +786,7 @@ final class SphereFormulaCodec {
             case FAMILY_PERIOD -> decodePeriod(output, offset, length, model, residual, zero);
             case FAMILY_LINEAR -> decodeLinear(output, offset, length, model, residual, zero);
             case FAMILY_AR2_LEGACY, FAMILY_AR2 -> decodeAr2(output, offset, length, model, residual, zero);
-            case FAMILY_LAG, FAMILY_SINE, FAMILY_SCENE, FAMILY_PI_HELIX, FAMILY_PI_HELIX_VARIABLE, FAMILY_SCENE_DISCOVERY, FAMILY_SCENE_REGIONS -> decodeLag(output, offset, length, model, residual, zero);
+            case FAMILY_LAG, FAMILY_SINE, FAMILY_SCENE, FAMILY_PI_HELIX, FAMILY_PI_HELIX_VARIABLE, FAMILY_SCENE_DISCOVERY, FAMILY_SCENE_REGIONS, FAMILY_SCENE_REGIONS_MIXED -> decodeLag(output, offset, length, model, residual, zero);
             default -> throw new IOException("Unknown formula family");
         }
     }
@@ -1060,6 +1066,16 @@ final class SphereFormulaCodec {
                 yield new Model(family, 0, 0, 0, null, serialized, 0, 0,
                         restored.parameters(), restored.generated());
             }
+            case FAMILY_SCENE_REGIONS_MIXED -> {
+                int modelLength = readVarInt(input);
+                if (modelLength <= 0 || modelLength > 40_000 || modelLength > input.available()) {
+                    throw new IOException("Invalid mixed regional scene model length");
+                }
+                byte[] serialized = input.readNBytes(modelLength);
+                SceneRegionFormula.Restored restored = SceneRegionFormula.restoreMixed(serialized, length);
+                yield new Model(family, 0, 0, 0, null, serialized, 0, 0,
+                        restored.parameters(), restored.generated());
+            }
             case FAMILY_LAG -> {
                 int lag = readVarInt(input);
                 if (lag <= 0 || lag > MAXIMUM_LAG) {
@@ -1118,6 +1134,10 @@ final class SphereFormulaCodec {
                 output.write(model.template());
             }
             case FAMILY_SCENE_REGIONS -> {
+                writeVarInt(output, model.template().length);
+                output.write(model.template());
+            }
+            case FAMILY_SCENE_REGIONS_MIXED -> {
                 writeVarInt(output, model.template().length);
                 output.write(model.template());
             }
@@ -1300,11 +1320,13 @@ final class SphereFormulaCodec {
         return model.family() == FAMILY_PERIOD || model.family() == FAMILY_LAG
                 || model.family() == FAMILY_SINE || model.family() == FAMILY_SCENE
                 || model.family() == FAMILY_PI_HELIX || model.family() == FAMILY_PI_HELIX_VARIABLE
-                || model.family() == FAMILY_SCENE_DISCOVERY || model.family() == FAMILY_SCENE_REGIONS;
+                || model.family() == FAMILY_SCENE_DISCOVERY || model.family() == FAMILY_SCENE_REGIONS
+                || model.family() == FAMILY_SCENE_REGIONS_MIXED;
     }
 
     private static boolean sharedCandidate(byte[] input, Model model) {
-        if (model.family() == FAMILY_SCENE_DISCOVERY || model.family() == FAMILY_SCENE_REGIONS) {
+        if (model.family() == FAMILY_SCENE_DISCOVERY || model.family() == FAMILY_SCENE_REGIONS
+                || model.family() == FAMILY_SCENE_REGIONS_MIXED) {
             return true;
         }
         if (model.family() != FAMILY_PERIOD && model.family() != FAMILY_LAG
@@ -1442,7 +1464,8 @@ final class SphereFormulaCodec {
         return family == FAMILY_LCG8 || family == FAMILY_PERIOD || family == FAMILY_LINEAR
                 || family == FAMILY_LAG || family == FAMILY_SINE || family == FAMILY_SCENE
                 || family == FAMILY_PI_HELIX || family == FAMILY_PI_HELIX_VARIABLE
-                || family == FAMILY_SCENE_DISCOVERY || family == FAMILY_SCENE_REGIONS || isAr2Family(family);
+                || family == FAMILY_SCENE_DISCOVERY || family == FAMILY_SCENE_REGIONS
+                || family == FAMILY_SCENE_REGIONS_MIXED || isAr2Family(family);
     }
 
     private static boolean isAr2Family(int family) {
@@ -1482,7 +1505,8 @@ final class SphereFormulaCodec {
             return Byte.toUnsignedInt(model.generated()[offset + position]);
         }
         if (model.family() == FAMILY_PI_HELIX || model.family() == FAMILY_PI_HELIX_VARIABLE
-                || model.family() == FAMILY_SCENE_DISCOVERY || model.family() == FAMILY_SCENE_REGIONS) {
+                || model.family() == FAMILY_SCENE_DISCOVERY || model.family() == FAMILY_SCENE_REGIONS
+                || model.family() == FAMILY_SCENE_REGIONS_MIXED) {
             return Byte.toUnsignedInt(model.generated()[offset + position]);
         }
         if (isAr2Family(model.family())) {
@@ -1765,6 +1789,7 @@ final class SphereFormulaCodec {
             case FAMILY_PI_HELIX_VARIABLE -> "pi-helix-var";
             case FAMILY_SCENE_DISCOVERY -> "scene-discovery";
             case FAMILY_SCENE_REGIONS -> "scene-regions";
+            case FAMILY_SCENE_REGIONS_MIXED -> "scene-regions-mixed";
             case FAMILY_AR2_LEGACY, FAMILY_AR2 -> "ar2";
             default -> "unknown-" + family;
         };
@@ -1803,6 +1828,7 @@ final class SphereFormulaCodec {
             case FAMILY_PI_HELIX_VARIABLE -> PiHelixFormula.describeVariable(model.sceneParameters());
             case FAMILY_SCENE_DISCOVERY -> SceneDiscoveryFormula.describe(model.sceneParameters());
             case FAMILY_SCENE_REGIONS -> SceneRegionFormula.describe(model.sceneParameters());
+            case FAMILY_SCENE_REGIONS_MIXED -> SceneRegionFormula.describeMixed(model.sceneParameters());
             case FAMILY_AR2_LEGACY, FAMILY_AR2 -> "a1=" + model.a() + "; a2=" + model.c() + "; b=" + model.b()
                     + "; seeds=" + model.seed() + "," + model.seed2();
             case FAMILY_SINE -> {
@@ -1960,7 +1986,7 @@ final class SphereFormulaCodec {
                     }
                 }
             }
-            case FAMILY_LAG, FAMILY_SINE, FAMILY_SCENE, FAMILY_PI_HELIX, FAMILY_PI_HELIX_VARIABLE, FAMILY_SCENE_DISCOVERY, FAMILY_SCENE_REGIONS -> {
+            case FAMILY_LAG, FAMILY_SINE, FAMILY_SCENE, FAMILY_PI_HELIX, FAMILY_PI_HELIX_VARIABLE, FAMILY_SCENE_DISCOVERY, FAMILY_SCENE_REGIONS, FAMILY_SCENE_REGIONS_MIXED -> {
                 for (int position = 0; position < length; position++) {
                     int predicted = flaggedPrediction(model, input, offset, position, 0);
                     int residual = (Byte.toUnsignedInt(input[offset + position]) - predicted) & 0xFF;

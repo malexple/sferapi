@@ -74,6 +74,7 @@ public final class SparCodec {
         }
         if (auto || mode == Mode.SPHERE || mode == Mode.SPHERE_CONTEXT || mode == Mode.SPHERE_MATCH) {
             int maps = auto ? AUTO_MAP_COUNT : SPHERE_MAP_COUNT;
+            boolean generatorAssisted = mode == Mode.SPHERE_FORMULA_ORACLE;
             for (int mapId = 0; mapId < maps; mapId++) {
                 if (auto || mode == Mode.SPHERE) {
                     byte[] route = SphereRouteTransform.encode(input, mapId);

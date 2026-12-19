@@ -32,6 +32,7 @@ java -jar cli/build/libs/cli-0.8.0.jar visualize output.spar sphere-from-archive
 java -jar cli/build/libs/cli-0.8.0.jar visualize input.txt sphere-map-2.png 2 240
 java -jar cli/build/libs/cli-0.8.0.jar bench input.txt random.bin mixed.bin
 java -jar cli/build/libs/cli-0.8.0.jar report benchmark-data reports/corpus-report.md
+java -jar cli/build/libs/cli-0.8.0.jar report graphic-image-data reports/graphic-image-corpus-report.md
 java -jar cli/build/libs/cli-0.8.0.jar route-quality benchmark-data/text/natural-en.txt all
 java -jar cli/build/libs/cli-0.8.0.jar route-report benchmark-data reports/route-quality-report.md
 java -jar cli/build/libs/cli-0.8.0.jar formula-visualize benchmark-data/procedural/sphere-orbit.bin formula-atlas.png
@@ -44,6 +45,8 @@ java -jar cli/build/libs/cli-0.8.0.jar formula-oracle-report benchmark-data/imag
 ## Тестовый корпус
 
 Каталог `benchmark-data` содержит 24 файла: естественный и синтетический текст, исходный код, JSONL, CSV, SQLite, смешанные и случайные данные, BMP/PNG/JPEG, raw YUV, H.264 и FFV1, а также семь процедурных контрольных сигналов. Размеры и SHA-256 перечислены в `benchmark-data/manifest.csv`, состав и команды описаны в `benchmark-data/README.md`.
+
+`real-image-data` содержит три настоящие фотографии. Отдельный `graphic-image-data` добавляет десять BMP: реальные скриншоты MarkText/Zettlr/QOwnNotes, внешние SVG-логотипы Simple Icons и четыре явно помеченных синтетических контроля с геометрией и UI. Источники, лицензии и SHA-256 находятся в `graphic-image-data/README.md` и `manifest.csv`; экспорт воспроизводится `scripts/export_graphic_images.py`. Оба дополнительных corpus измеряются общим AUTO без family 12 и не смешиваются с основным суммарным итогом. Результаты graphic-эксперимента — `reports/graphic-image-experiment-report.md`: AUTO даёт 4,40–6,82× на реальных скриншотах и 48–267× на части плоской/synthetic графики, но 7-Zip остаётся меньше на каждом файле.
 
 7-Zip не входит в дистрибутив и не нужен для работы самого SPAR. Он используется только как внешний baseline при наличии установленного `7z`, `7zz` или `7za`.
 

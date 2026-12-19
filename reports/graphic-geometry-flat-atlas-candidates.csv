@@ -1,0 +1,117 @@
+file,block,offset,length,family_id,family,residual_kind,residual,parameters,parameter_bytes,residual_bytes,total_bytes,selected
+"geometry-flat.bmp",0,0,65536,5,"linear",1,"arithmetic","a=33; b=221; seed=66",3,497,507,false
+"geometry-flat.bmp",0,0,65536,5,"linear",1,"arithmetic","a=36; b=125; seed=66",3,497,507,false
+"geometry-flat.bmp",0,0,65536,5,"linear",1,"arithmetic","a=83; b=203; seed=66",3,497,507,true
+"geometry-flat.bmp",0,0,65536,5,"linear",1,"arithmetic","a=97; b=157; seed=66",3,497,507,false
+"geometry-flat.bmp",0,0,65536,7,"orbit-global",1,"arithmetic","q=[15022, 26798, -1891, 11238]; angle=125.425°; axis=[0.920,-0.065,0.386]",8,525,540,false
+"geometry-flat.bmp",0,0,65536,7,"orbit-global",1,"arithmetic","q=[15022, 26798, -2403, 11238]; angle=125.486°; axis=[0.919,-0.082,0.385]",8,525,540,false
+"geometry-flat.bmp",0,0,65536,11,"ar2",1,"arithmetic","a1=14447; a2=-16384; b=4177920; seeds=66,77",10,534,551,false
+"geometry-flat.bmp",0,0,65536,6,"orbit-shared",1,"arithmetic","q=[15022, 26798, -1891, 11238]; angle=125.425°; axis=[0.920,-0.065,0.386]",8,545,560,false
+"geometry-flat.bmp",0,0,65536,6,"orbit-shared",1,"arithmetic","q=[15022, 26798, -2403, 11238]; angle=125.486°; axis=[0.919,-0.082,0.385]",8,545,560,false
+"geometry-flat.bmp",0,0,65536,0,"ranks",1,"arithmetic","—",0,603,610,false
+"geometry-flat.bmp",0,0,65536,1,"orbit",1,"arithmetic","q=[15022, 26798, -1891, 11238]; angle=125.425°; axis=[0.920,-0.065,0.386]",8,604,619,false
+"geometry-flat.bmp",0,0,65536,1,"orbit",1,"arithmetic","q=[15022, 26798, -2403, 11238]; angle=125.486°; axis=[0.919,-0.082,0.385]",8,604,619,false
+"geometry-flat.bmp",0,0,65536,11,"ar2",1,"arithmetic","a1=4940; a2=4673; b=1560719; seeds=66,77",10,774,791,false
+"geometry-flat.bmp",0,0,65536,4,"period",3,"contextual","p=3",4,2394,2405,false
+"geometry-flat.bmp",0,0,65536,8,"lag",1,"arithmetic","lag=1026",2,4711,4720,false
+"geometry-flat.bmp",1,65536,65536,5,"linear",1,"arithmetic","a=33; b=221; seed=241",3,598,608,false
+"geometry-flat.bmp",1,65536,65536,5,"linear",1,"arithmetic","a=36; b=125; seed=241",3,598,608,false
+"geometry-flat.bmp",1,65536,65536,5,"linear",1,"arithmetic","a=83; b=203; seed=241",3,598,608,true
+"geometry-flat.bmp",1,65536,65536,5,"linear",1,"arithmetic","a=97; b=157; seed=241",3,598,608,false
+"geometry-flat.bmp",1,65536,65536,11,"ar2",1,"arithmetic","a1=12183; a2=-16384; b=4177920; seeds=241,238",10,643,660,false
+"geometry-flat.bmp",1,65536,65536,6,"orbit-shared",1,"arithmetic","q=[14394, 26638, -2352, 11726]; angle=127.518°; axis=[0.912,-0.081,0.402]",8,731,746,false
+"geometry-flat.bmp",1,65536,65536,6,"orbit-shared",1,"arithmetic","q=[14906, 26638, -2096, 11726]; angle=125.882°; axis=[0.913,-0.072,0.402]",8,731,746,false
+"geometry-flat.bmp",1,65536,65536,0,"ranks",1,"arithmetic","—",0,792,799,false
+"geometry-flat.bmp",1,65536,65536,1,"orbit",1,"arithmetic","q=[14394, 26638, -2352, 11726]; angle=127.518°; axis=[0.912,-0.081,0.402]",8,792,807,false
+"geometry-flat.bmp",1,65536,65536,1,"orbit",1,"arithmetic","q=[14906, 26638, -2096, 11726]; angle=125.882°; axis=[0.913,-0.072,0.402]",8,792,807,false
+"geometry-flat.bmp",1,65536,65536,7,"orbit-global",1,"arithmetic","q=[14394, 26638, -2352, 11726]; angle=127.518°; axis=[0.912,-0.081,0.402]",8,834,849,false
+"geometry-flat.bmp",1,65536,65536,7,"orbit-global",1,"arithmetic","q=[14906, 26638, -2096, 11726]; angle=125.882°; axis=[0.913,-0.072,0.402]",8,834,849,false
+"geometry-flat.bmp",1,65536,65536,4,"period",3,"contextual","p=3",4,2658,2669,false
+"geometry-flat.bmp",1,65536,65536,8,"lag",3,"contextual","lag=1026",2,5062,5071,false
+"geometry-flat.bmp",1,65536,65536,11,"ar2",1,"arithmetic","a1=4541; a2=4087; b=1775397; seeds=241,238",10,5573,5590,false
+"geometry-flat.bmp",2,131072,65536,5,"linear",1,"arithmetic","a=161; b=220; seed=238",3,440,450,false
+"geometry-flat.bmp",2,131072,65536,5,"linear",1,"arithmetic","a=83; b=203; seed=238",3,440,450,true
+"geometry-flat.bmp",2,131072,65536,6,"orbit-shared",1,"arithmetic","q=[15136, 27257, -1309, 9996]; angle=124.977°; axis=[0.938,-0.045,0.344]",8,458,473,false
+"geometry-flat.bmp",2,131072,65536,6,"orbit-shared",1,"arithmetic","q=[15136, 27257, -797, 9996]; angle=124.947°; axis=[0.939,-0.027,0.344]",8,458,473,false
+"geometry-flat.bmp",2,131072,65536,11,"ar2",1,"arithmetic","a1=7375; a2=6044; b=700007; seeds=238,245",9,470,486,false
+"geometry-flat.bmp",2,131072,65536,5,"linear",1,"arithmetic","a=28; b=146; seed=238",3,481,491,false
+"geometry-flat.bmp",2,131072,65536,5,"linear",1,"arithmetic","a=36; b=125; seed=238",3,481,491,false
+"geometry-flat.bmp",2,131072,65536,7,"orbit-global",1,"arithmetic","q=[15136, 27257, -1309, 9996]; angle=124.977°; axis=[0.938,-0.045,0.344]",8,497,512,false
+"geometry-flat.bmp",2,131072,65536,7,"orbit-global",1,"arithmetic","q=[15136, 27257, -797, 9996]; angle=124.947°; axis=[0.939,-0.027,0.344]",8,497,512,false
+"geometry-flat.bmp",2,131072,65536,0,"ranks",1,"arithmetic","—",0,534,541,false
+"geometry-flat.bmp",2,131072,65536,1,"orbit",1,"arithmetic","q=[15136, 27257, -1309, 9996]; angle=124.977°; axis=[0.938,-0.045,0.344]",8,535,550,false
+"geometry-flat.bmp",2,131072,65536,1,"orbit",1,"arithmetic","q=[15136, 27257, -797, 9996]; angle=124.947°; axis=[0.939,-0.027,0.344]",8,535,550,false
+"geometry-flat.bmp",2,131072,65536,4,"period",3,"contextual","p=3",4,782,793,false
+"geometry-flat.bmp",2,131072,65536,8,"lag",3,"contextual","lag=1026",2,2104,2113,false
+"geometry-flat.bmp",2,131072,65536,11,"ar2",1,"arithmetic","a1=23186; a2=-16384; b=2263897; seeds=238,245",10,5696,5713,false
+"geometry-flat.bmp",3,196608,65536,5,"linear",1,"arithmetic","a=11; b=187; seed=245",3,581,591,false
+"geometry-flat.bmp",3,196608,65536,5,"linear",1,"arithmetic","a=83; b=203; seed=245",3,581,591,true
+"geometry-flat.bmp",3,196608,65536,11,"ar2",1,"arithmetic","a1=7519; a2=6508; b=466829; seeds=245,241",9,623,639,false
+"geometry-flat.bmp",3,196608,65536,6,"orbit-shared",1,"arithmetic","q=[15475, 24953, 7336, 12560]; angle=123.637°; axis=[0.864,0.254,0.435]",8,663,678,false
+"geometry-flat.bmp",3,196608,65536,6,"orbit-shared",1,"arithmetic","q=[15987, 24953, 7336, 12560]; angle=122.070°; axis=[0.864,0.254,0.435]",8,663,678,false
+"geometry-flat.bmp",3,196608,65536,7,"orbit-global",1,"arithmetic","q=[15475, 24953, 7336, 12560]; angle=123.637°; axis=[0.864,0.254,0.435]",8,706,721,false
+"geometry-flat.bmp",3,196608,65536,7,"orbit-global",1,"arithmetic","q=[15987, 24953, 7336, 12560]; angle=122.070°; axis=[0.864,0.254,0.435]",8,706,721,false
+"geometry-flat.bmp",3,196608,65536,0,"ranks",1,"arithmetic","—",0,764,771,false
+"geometry-flat.bmp",3,196608,65536,1,"orbit",1,"arithmetic","q=[15475, 24953, 7336, 12560]; angle=123.637°; axis=[0.864,0.254,0.435]",8,764,779,false
+"geometry-flat.bmp",3,196608,65536,1,"orbit",1,"arithmetic","q=[15987, 24953, 7336, 12560]; angle=122.070°; axis=[0.864,0.254,0.435]",8,764,779,false
+"geometry-flat.bmp",3,196608,65536,5,"linear",1,"arithmetic","a=188; b=5; seed=245",3,2633,2643,false
+"geometry-flat.bmp",3,196608,65536,5,"linear",1,"arithmetic","a=36; b=125; seed=245",3,2634,2644,false
+"geometry-flat.bmp",3,196608,65536,11,"ar2",1,"arithmetic","a1=24960; a2=-16384; b=1561452; seeds=245,241",10,4400,4417,false
+"geometry-flat.bmp",3,196608,65536,4,"period",3,"contextual","p=3",4,5855,5866,false
+"geometry-flat.bmp",3,196608,65536,8,"lag",1,"arithmetic","lag=1026",2,8454,8463,false
+"geometry-flat.bmp",4,262144,65536,5,"linear",1,"arithmetic","a=11; b=187; seed=241",3,602,612,false
+"geometry-flat.bmp",4,262144,65536,5,"linear",1,"arithmetic","a=19; b=11; seed=241",3,602,612,false
+"geometry-flat.bmp",4,262144,65536,5,"linear",1,"arithmetic","a=83; b=203; seed=241",3,602,612,true
+"geometry-flat.bmp",4,262144,65536,11,"ar2",1,"arithmetic","a1=7611; a2=6589; b=418094; seeds=241,238",9,647,663,false
+"geometry-flat.bmp",4,262144,65536,6,"orbit-shared",1,"arithmetic","q=[16339, 18419, 16189, 13731]; angle=119.656°; axis=[0.655,0.576,0.489]",8,720,735,false
+"geometry-flat.bmp",4,262144,65536,6,"orbit-shared",1,"arithmetic","q=[16339, 18419, 16701, 13731]; angle=120.180°; axis=[0.648,0.588,0.483]",8,720,735,false
+"geometry-flat.bmp",4,262144,65536,0,"ranks",1,"arithmetic","—",0,800,807,false
+"geometry-flat.bmp",4,262144,65536,1,"orbit",1,"arithmetic","q=[16339, 18419, 16189, 13731]; angle=119.656°; axis=[0.655,0.576,0.489]",8,800,815,false
+"geometry-flat.bmp",4,262144,65536,1,"orbit",1,"arithmetic","q=[16339, 18419, 16701, 13731]; angle=120.180°; axis=[0.648,0.588,0.483]",8,800,815,false
+"geometry-flat.bmp",4,262144,65536,7,"orbit-global",1,"arithmetic","q=[16339, 18419, 16189, 13731]; angle=119.656°; axis=[0.655,0.576,0.489]",8,834,849,false
+"geometry-flat.bmp",4,262144,65536,7,"orbit-global",1,"arithmetic","q=[16339, 18419, 16701, 13731]; angle=120.180°; axis=[0.648,0.588,0.483]",8,834,849,false
+"geometry-flat.bmp",4,262144,65536,5,"linear",1,"arithmetic","a=36; b=125; seed=241",3,3024,3034,false
+"geometry-flat.bmp",4,262144,65536,11,"ar2",1,"arithmetic","a1=25521; a2=-16384; b=1390720; seeds=241,238",10,4166,4183,false
+"geometry-flat.bmp",4,262144,65536,4,"period",3,"contextual","p=3",4,5977,5988,false
+"geometry-flat.bmp",4,262144,65536,8,"lag",1,"arithmetic","lag=1026",2,8495,8504,false
+"geometry-flat.bmp",5,327680,65536,5,"linear",1,"arithmetic","a=83; b=203; seed=238",3,608,618,true
+"geometry-flat.bmp",5,327680,65536,11,"ar2",1,"arithmetic","a1=7689; a2=6642; b=413660; seeds=238,245",9,653,669,false
+"geometry-flat.bmp",5,327680,65536,11,"ar2",1,"arithmetic","a1=25830; a2=-16384; b=1408503; seeds=238,245",10,653,670,false
+"geometry-flat.bmp",5,327680,65536,6,"orbit-shared",1,"arithmetic","q=[15384, 24619, 8217, 12782]; angle=123.996°; axis=[0.851,0.284,0.442]",8,757,772,false
+"geometry-flat.bmp",5,327680,65536,0,"ranks",1,"arithmetic","—",0,811,818,false
+"geometry-flat.bmp",5,327680,65536,1,"orbit",1,"arithmetic","q=[15384, 24619, 8217, 12782]; angle=123.996°; axis=[0.851,0.284,0.442]",8,811,826,false
+"geometry-flat.bmp",5,327680,65536,7,"orbit-global",1,"arithmetic","q=[15384, 24619, 8217, 12782]; angle=123.996°; axis=[0.851,0.284,0.442]",8,826,841,false
+"geometry-flat.bmp",5,327680,65536,5,"linear",1,"arithmetic","a=36; b=125; seed=238",3,2696,2706,false
+"geometry-flat.bmp",5,327680,65536,5,"linear",3,"contextual","a=32; b=206; seed=238",3,4434,4444,false
+"geometry-flat.bmp",5,327680,65536,4,"period",3,"contextual","p=3",4,5000,5011,false
+"geometry-flat.bmp",5,327680,65536,5,"linear",3,"contextual","a=96; b=142; seed=238",3,6610,6620,false
+"geometry-flat.bmp",5,327680,65536,8,"lag",1,"arithmetic","lag=1026",2,7619,7628,false
+"geometry-flat.bmp",6,393216,65536,7,"orbit-global",1,"arithmetic","q=[15149, 27203, -1494, 10096]; angle=124.925°; axis=[0.936,-0.051,0.347]",8,256,271,true
+"geometry-flat.bmp",6,393216,65536,7,"orbit-global",1,"arithmetic","q=[15149, 27203, -2006, 10096]; angle=124.975°; axis=[0.935,-0.069,0.347]",8,256,271,false
+"geometry-flat.bmp",6,393216,65536,6,"orbit-shared",1,"arithmetic","q=[15149, 27203, -1494, 10096]; angle=124.925°; axis=[0.936,-0.051,0.347]",8,304,319,false
+"geometry-flat.bmp",6,393216,65536,6,"orbit-shared",1,"arithmetic","q=[15149, 27203, -2006, 10096]; angle=124.975°; axis=[0.935,-0.069,0.347]",8,304,319,false
+"geometry-flat.bmp",6,393216,65536,5,"linear",1,"arithmetic","a=83; b=203; seed=245",3,328,338,false
+"geometry-flat.bmp",6,393216,65536,0,"ranks",1,"arithmetic","—",0,359,366,false
+"geometry-flat.bmp",6,393216,65536,1,"orbit",1,"arithmetic","q=[15149, 27203, -1494, 10096]; angle=124.925°; axis=[0.936,-0.051,0.347]",8,359,374,false
+"geometry-flat.bmp",6,393216,65536,1,"orbit",1,"arithmetic","q=[15149, 27203, -2006, 10096]; angle=124.975°; axis=[0.935,-0.069,0.347]",8,359,374,false
+"geometry-flat.bmp",6,393216,65536,11,"ar2",1,"arithmetic","a1=6600; a2=6658; b=737057; seeds=245,241",9,363,379,false
+"geometry-flat.bmp",6,393216,65536,5,"linear",1,"arithmetic","a=118; b=65; seed=245",3,375,385,false
+"geometry-flat.bmp",6,393216,65536,5,"linear",1,"arithmetic","a=36; b=125; seed=245",3,375,385,false
+"geometry-flat.bmp",6,393216,65536,5,"linear",1,"arithmetic","a=24; b=165; seed=245",3,400,410,false
+"geometry-flat.bmp",6,393216,65536,4,"period",3,"contextual","p=3",4,696,707,false
+"geometry-flat.bmp",6,393216,65536,8,"lag",2,"flagged","lag=1026",2,1863,1872,false
+"geometry-flat.bmp",6,393216,65536,11,"ar2",1,"arithmetic","a1=22101; a2=-16384; b=2515673; seeds=245,241",10,5595,5612,false
+"geometry-flat.bmp",7,458752,2102,4,"period",0,"zero","p=3",4,0,8,true
+"geometry-flat.bmp",7,458752,2102,5,"linear",2,"flagged","a=36; b=125; seed=241",3,26,34,false
+"geometry-flat.bmp",7,458752,2102,5,"linear",2,"flagged","a=83; b=203; seed=241",3,26,34,false
+"geometry-flat.bmp",7,458752,2102,11,"ar2",2,"flagged","a1=-16382; a2=-16384; b=4177920; seeds=241,238",10,31,46,false
+"geometry-flat.bmp",7,458752,2102,11,"ar2",2,"flagged","a1=-16384; a2=-16384; b=4177920; seeds=241,238",10,31,46,false
+"geometry-flat.bmp",7,458752,2102,5,"linear",3,"contextual","a=0; b=238; seed=241",3,50,58,false
+"geometry-flat.bmp",7,458752,2102,5,"linear",3,"contextual","a=1; b=253; seed=241",3,50,58,false
+"geometry-flat.bmp",7,458752,2102,0,"ranks",1,"arithmetic","—",0,78,83,false
+"geometry-flat.bmp",7,458752,2102,7,"orbit-global",1,"arithmetic","q=[14961, 27235, -814, 10365]; angle=125.666°; axis=[0.934,-0.028,0.356]",8,71,84,false
+"geometry-flat.bmp",7,458752,2102,7,"orbit-global",1,"arithmetic","q=[15473, 27235, -814, 10365]; angle=124.084°; axis=[0.934,-0.028,0.356]",8,71,84,false
+"geometry-flat.bmp",7,458752,2102,1,"orbit",1,"arithmetic","q=[14961, 27235, -814, 10365]; angle=125.666°; axis=[0.934,-0.028,0.356]",8,78,91,false
+"geometry-flat.bmp",7,458752,2102,1,"orbit",1,"arithmetic","q=[15473, 27235, -814, 10365]; angle=124.084°; axis=[0.934,-0.028,0.356]",8,78,91,false
+"geometry-flat.bmp",7,458752,2102,6,"orbit-shared",1,"arithmetic","q=[14961, 27235, -814, 10365]; angle=125.666°; axis=[0.934,-0.028,0.356]",8,80,93,false
+"geometry-flat.bmp",7,458752,2102,6,"orbit-shared",1,"arithmetic","q=[15473, 27235, -814, 10365]; angle=124.084°; axis=[0.934,-0.028,0.356]",8,80,93,false

@@ -4,6 +4,9 @@ import io.sferapi.core.ArchiveInfo;
 import io.sferapi.core.Codec;
 import io.sferapi.core.DeflateCodec;
 import io.sferapi.core.FormulaAnalysis;
+import io.sferapi.core.LongCoordinateAnalysis;
+import io.sferapi.core.PiRecursiveAnalysis;
+import io.sferapi.core.PiRecursiveOptions;
 import io.sferapi.core.SparCodec;
 import io.sferapi.core.SphereRouteTransform;
 import io.sferapi.core.SphereRouteTransform.RouteMetrics;
@@ -59,6 +62,8 @@ public final class SferaCli {
                 System.out.printf(Locale.ROOT, "%s: restored %d bytes; CRC32C verified%n", args[2], restored.length);
             }
             case "visualize" -> visualize(args);
+            case "pi-recursive-info" -> piRecursiveInfo(args);
+            case "long-coordinate-info" -> longCoordinateInfo(args);
             case "bench" -> {
                 if (args.length < 2) {
                     throw new IllegalArgumentException("bench requires at least one input file");
@@ -120,6 +125,12 @@ public final class SferaCli {
 
         Path image = null;
         int steps = DEFAULT_VISUALIZATION_STEPS;
+        PiRecursiveOptions piDefaults = PiRecursiveOptions.defaults();
+        int chunkSize = piDefaults.chunkSize();
+        int searchLimit = piDefaults.searchLimit();
+        int maxDepth = piDefaults.maxDepth();
+        int sectors = piDefaults.sectors();
+        boolean customPiOptions = false;
         while (index < args.length) {
             switch (args[index++]) {
                 case "--image" -> {
@@ -134,12 +145,46 @@ public final class SferaCli {
                     }
                     steps = parseNonNegativeInt(args[index++], "steps");
                 }
+                case "--chunk-size" -> {
+                    if (index >= args.length) {
+                        throw new IllegalArgumentException("--chunk-size requires a byte count");
+                    }
+                    chunkSize = parseNonNegativeInt(args[index++], "chunk size");
+                    customPiOptions = true;
+                }
+                case "--search-limit" -> {
+                    if (index >= args.length) {
+                        throw new IllegalArgumentException("--search-limit requires an index count");
+                    }
+                    searchLimit = parseNonNegativeInt(args[index++], "search limit");
+                    customPiOptions = true;
+                }
+                case "--max-depth" -> {
+                    if (index >= args.length) {
+                        throw new IllegalArgumentException("--max-depth requires an iteration count");
+                    }
+                    maxDepth = parseNonNegativeInt(args[index++], "maximum depth");
+                    customPiOptions = true;
+                }
+                case "--sectors" -> {
+                    if (index >= args.length) {
+                        throw new IllegalArgumentException("--sectors requires a sector count");
+                    }
+                    sectors = parseNonNegativeInt(args[index++], "sectors");
+                    customPiOptions = true;
+                }
                 default -> throw new IllegalArgumentException("Unknown compress option: " + args[index - 1]);
             }
         }
 
         byte[] original = Files.readAllBytes(Path.of(args[1]));
-        byte[] archive = SparCodec.compress(original, mode);
+        if (customPiOptions && mode != SparCodec.Mode.PI_RECURSIVE) {
+            throw new IllegalArgumentException("Pi chunk/search options require pi-recursive mode");
+        }
+        byte[] archive = mode == SparCodec.Mode.PI_RECURSIVE
+                ? SparCodec.compressPiRecursive(original,
+                        new PiRecursiveOptions(chunkSize, searchLimit, maxDepth, sectors))
+                : SparCodec.compress(original, mode);
         Files.write(Path.of(args[2]), archive);
         ArchiveInfo info = SparCodec.inspect(archive);
         System.out.printf(Locale.ROOT,
@@ -147,11 +192,57 @@ public final class SferaCli {
                 args[1], original.length, archive.length, info.codec().cliName(), info.mapId(),
                 ratio(archive.length, original.length));
 
+        if (info.codec() == Codec.PI_RECURSIVE) {
+            PiRecursiveAnalysis analysis = SparCodec.analyzePiRecursive(archive);
+            long direct = analysis.chunks().stream().filter(chunk -> chunk.method() == 1).count();
+            long recursive = analysis.chunks().stream().filter(chunk -> chunk.method() == 2).count();
+            System.out.printf(Locale.ROOT,
+                    "Pi manifest: chunks=%d; chunkSize=%d; searchLimit=%d; maxDepth=%d; sectors=%d; direct=%d; recursive=%d%n",
+                    analysis.chunks().size(), analysis.chunkSize(), analysis.searchLimit(), analysis.maxDepth(),
+                    analysis.sectors(), direct, recursive);
+        }
+
+        if (info.codec() == Codec.LONG_COORDINATE) {
+            LongCoordinateAnalysis analysis = SparCodec.analyzeLongCoordinate(archive);
+            System.out.printf(Locale.ROOT,
+                    "Long coordinates: numericBits=%d; coordinates=%d; capacity=2^%d; packed=%d; stored=%d; method=%s%n",
+                    analysis.numericBits(), analysis.coordinateCount(), analysis.sectorsPerSpiralBits(),
+                    analysis.packedCoordinateBytes(), analysis.storedCoordinateBytes(), analysis.methodName());
+        }
+
         if (image != null) {
             int mapId = isSphere(info.codec()) ? info.mapId() : 0;
             SpherePngRenderer.write(image, original, mapId, steps, args[1], info);
             System.out.printf(Locale.ROOT, "Sphere image: %s; map=%d; steps=%d%n", image, mapId, steps);
         }
+    }
+
+    private static void piRecursiveInfo(String[] args) throws Exception {
+        requireArguments(args, 2, 2);
+        byte[] archive = Files.readAllBytes(Path.of(args[1]));
+        PiRecursiveAnalysis analysis = SparCodec.analyzePiRecursive(archive);
+        System.out.printf(Locale.ROOT,
+                "One logical file: chunks=%d; chunkSize=%d; searchLimit=%d; maxDepth=%d; sectors=%d%n",
+                analysis.chunks().size(), analysis.chunkSize(), analysis.searchLimit(),
+                analysis.maxDepth(), analysis.sectors());
+        System.out.printf("%8s %14s %13s %12s %7s %12s%n",
+                "chunk", "original bytes", "payload bytes", "method", "depth", "CRC32C");
+        for (PiRecursiveAnalysis.Chunk chunk : analysis.chunks()) {
+            System.out.printf(Locale.ROOT, "%8d %14d %13d %12s %7d %08x%n",
+                    chunk.index(), chunk.originalBytes(), chunk.payloadBytes(), chunk.methodName(),
+                    chunk.depth(), chunk.crc32c());
+        }
+    }
+
+    private static void longCoordinateInfo(String[] args) throws Exception {
+        requireArguments(args, 2, 2);
+        byte[] archive = Files.readAllBytes(Path.of(args[1]));
+        LongCoordinateAnalysis analysis = SparCodec.analyzeLongCoordinate(archive);
+        System.out.printf(Locale.ROOT,
+                "Raw=%d bytes; numeric=%d bits; coordinates=%d; capacity=2^%d; packed=%d; stored=%d; method=%s%n",
+                analysis.originalBytes(), analysis.numericBits(), analysis.coordinateCount(),
+                analysis.sectorsPerSpiralBits(), analysis.packedCoordinateBytes(),
+                analysis.storedCoordinateBytes(), analysis.methodName());
     }
 
     private static void visualize(String[] args) throws Exception {
@@ -776,7 +867,10 @@ public final class SferaCli {
     private static void printUsage() {
         System.out.println("SferaPi 0.8.0 — SPAR research codec");
         System.out.println("Usage:");
-        System.out.println("  compress <input> <output.spar> [auto|raw|deflate|sphere|sphere-context|sphere-match|sphere-match-adaptive|sphere-formula|sphere-formula-oracle] [--image sphere.png] [--steps N]");
+        System.out.println("  compress <input> <output.spar> [auto|raw|deflate|sphere|sphere-context|sphere-match|sphere-match-adaptive|sphere-formula|sphere-formula-oracle|pi-recursive|long-coordinate] [--image sphere.png] [--steps N]");
+        System.out.println("  pi-recursive options: --chunk-size N --search-limit N --max-depth N --sectors N");
+        System.out.println("  pi-recursive-info <archive.spar>");
+        System.out.println("  long-coordinate-info <archive.spar>");
         System.out.println("  decompress <input.spar> <output>");
         System.out.println("  visualize <input|archive.spar> <sphere.png> [mapId] [steps]");
         System.out.println("  bench <input> [more inputs...]");

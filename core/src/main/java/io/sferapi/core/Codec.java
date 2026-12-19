@@ -10,7 +10,9 @@ public enum Codec {
     SPHERE_CONTEXT(3, "sphere-context"),
     SPHERE_MATCH(4, "sphere-match"),
     SPHERE_MATCH_ADAPTIVE(5, "sphere-match-adaptive"),
-    SPHERE_FORMULA(6, "sphere-formula");
+    SPHERE_FORMULA(6, "sphere-formula"),
+    PI_RECURSIVE(7, "pi-recursive"),
+    LONG_COORDINATE(8, "long-coordinate");
 
     private final int id;
     private final String cliName;

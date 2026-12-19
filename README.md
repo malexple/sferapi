@@ -26,6 +26,10 @@ java -jar cli/build/libs/cli-0.8.0.jar compress input.txt output.spar sphere-mat
 java -jar cli/build/libs/cli-0.8.0.jar compress input.txt output.spar sphere-match-adaptive
 java -jar cli/build/libs/cli-0.8.0.jar compress input.txt output.spar sphere-formula
 java -jar cli/build/libs/cli-0.8.0.jar compress scene.bmp scene-oracle.spar sphere-formula-oracle
+java -jar cli/build/libs/cli-0.8.0.jar compress input.bin output.spar pi-recursive --chunk-size 4096 --search-limit 256 --max-depth 3 --sectors 360
+java -jar cli/build/libs/cli-0.8.0.jar pi-recursive-info output.spar
+java -jar cli/build/libs/cli-0.8.0.jar compress raw-1m.bin coordinates.spar long-coordinate
+java -jar cli/build/libs/cli-0.8.0.jar long-coordinate-info coordinates.spar
 java -jar cli/build/libs/cli-0.8.0.jar decompress output.spar restored.txt
 java -jar cli/build/libs/cli-0.8.0.jar compress input.txt output.spar sphere --image sphere.png --steps 160
 java -jar cli/build/libs/cli-0.8.0.jar visualize output.spar sphere-from-archive.png
@@ -40,7 +44,7 @@ java -jar cli/build/libs/cli-0.8.0.jar formula-report benchmark-data reports/for
 java -jar cli/build/libs/cli-0.8.0.jar formula-oracle-report benchmark-data/images reports/generative-scene-atlas.md reports/generative-scene-atlas-images
 ```
 
-Режимы `auto`, `raw`, `deflate`, `sphere`, `sphere-context`, `sphere-match`, `sphere-match-adaptive`, `sphere-formula`. Отдельный `sphere-formula-oracle` включает known-generator family 12 и предназначен только для контрольного proof-of-concept; его результаты нельзя смешивать с общим benchmark. Команда `bench` сравнивает Raw, Deflate, GZIP и все общие кодеки SPAR: размер, относительный коэффициент, время кодирования и декодирования, точность round-trip. Если установлен 7-Zip, добавляются 7z-LZMA2 и 7z-PPMd. Путь к исполняемому файлу можно задать через `SFERAPI_7ZIP`. Команда `report` формирует Markdown по всему каталогу тестового корпуса без generator-assisted family 12, включая отдельную таблицу различий context, match и Deflate. Это однопроходные прикладные замеры, а не JMH-бенчмарк.
+Режимы `auto`, `raw`, `deflate`, `sphere`, `sphere-context`, `sphere-match`, `sphere-match-adaptive`, `sphere-formula`. Отдельный `sphere-formula-oracle` включает known-generator family 12 и предназначен только для контрольного proof-of-concept; его результаты нельзя смешивать с общим benchmark. Экспериментальные `pi-recursive` и `long-coordinate` также вызываются только явно и не входят в AUTO; chunk/search-параметры первого перечислены в usage. Команда `bench` сравнивает Raw, Deflate, GZIP и все общие кодеки SPAR: размер, относительный коэффициент, время кодирования и декодирования, точность round-trip. Если установлен 7-Zip, добавляются 7z-LZMA2 и 7z-PPMd. Путь к исполняемому файлу можно задать через `SFERAPI_7ZIP`. Команда `report` формирует Markdown по всему каталогу тестового корпуса без generator-assisted family 12, включая отдельную таблицу различий context, match и Deflate. Это однопроходные прикладные замеры, а не JMH-бенчмарк.
 
 ## Тестовый корпус
 
@@ -129,6 +133,22 @@ AUTO добавляет formula-кандидата через общий выб�
 
 Полный общий замер 24 файлов после fair-разделения находится в `reports/corpus-report.md`, атлас — в `reports/formula-atlas.md`; прежний замер 23 файлов сохранён в `reports/formula-ar2-merged-report.md`. LCG16 1 МиБ занимает 40 байт; sphere-orbit — 10 609; sine+noise — 53 317; period+noise — 3 159; mostly-zeros — 2 257; noisy AR(2) — **92 693**. На случайном контроле AUTO выбирает Raw. На AR2-рекуррентности formula занимает 73 байта, но AUTO выбирает match — 67. Без known-generator family 12 общий `scene.bmp` занимает **124 384**, `noise.bmp` AUTO — **322 247**, суммарный AUTO corpus — **2 101 535 байт**. Старый oracle-inclusive итог **1 661 375** сохранён только в `reports/corpus-report-oracle-inclusive-historical.md` с предупреждением. Эти итоги описывают конкретный частично синтетический corpus и не доказывают общего превосходства над внешними кодеками на произвольных данных. Отдельный свежий замер реальных фотографий — `reports/real-image-corpus-report.md`.
 
+## Экспериментальный рекурсивный π-индекс
+
+`pi-recursive` использует отдельный codec ID `7` внутри прежнего SPAR v1 и не участвует в AUTO. Входной файл делится на упорядоченные блоки заданного `--chunk-size`; общий manifest хранит номер, исходную длину, payload и CRC32C каждого блока, поэтому результат остаётся одним логическим файлом. `pi-recursive-info` показывает этот список без поиска индексов.
+
+Каждый блок интерпретируется как беззнаковый индекс. Подпись содержит левую, центральную и правую hex-цифры π, 0–4 байта SHA-256 и collision rank. Decoder перебирает ограниченный prefix и восстанавливает индекс по совпадению. Индекс также может быть разложен в иерархические base-360 координаты, которые рекурсивно кодируются как новый блок; итерация входит в хеш. Raw, direct и recursive узлы сравниваются по фактической длине, поэтому невыгодный поиск заменяется raw/fallback.
+
+Текущий лимит — 4095 индексов внутри проверенных 4096 hex-цифр π, глубина до 15. Это bounded proof-of-concept, а не обещание сжать любой объём до заданного порога. Первый замер: 1 МиБ нулей дал **1 048 576 → 4 269 байт**, sparse-контроль **16 384 → 3 757**, но random и текст выросли до **65 788** при 65 536 исходных. На 32 768 малых значений direct победил 31 744 раза, raw — 1 024, recursive — **0**; forced-тест лишь подтверждает обратимость рекурсии. Существующий AUTO остаётся существенно сильнее на этих контролях. Полный разбор — `reports/pi-recursive-experiment-report.md`.
+
+## Raw как большое число с long-sized координатами
+
+`long-coordinate` (codec ID `8`) проверяет более общий случай без лимита 4095 и без raw-fallback. Один вход до 1 МиБ интерпретируется как беззнаковое большое число и всегда разбивается на 62-битные координаты. Вместимость спирали равна `2^62`, что чуть меньше `Long.MAX_VALUE` и позволяет выполнять линейное битовое преобразование без многократного деления огромного `BigInteger`. Число координат задаёт каталог масштаба и неявные границы диапазона. Исходная длина восстанавливает ведущие нули.
+
+Доступны packed-62, Deflate(packed-62), byte-aligned и Deflate(byte-aligned); выбирается меньший полный payload. Byte-aligned режим не сдвигает исходные байтовые границы и поэтому сохраняет LZ-совпадения. `long-coordinate-info` показывает numericBits, число координат и размер потока. Режим не участвует в AUTO и не использует π, BBP или рекурсию, чтобы изолировать именно координатное преобразование.
+
+Random 1 МиБ проходит через **135 301 координату** и занимает **1 048 622 байта** (overhead 46). Нули 1 МиБ занимают **39 байтов**. Вход с ведущими нулями и 1000-байтовым random tail занимает **1 042 байта** — на **39 байтов меньше прежнего AUTO** и на 326 меньше 7z-LZMA2. Текст после byte-aligned исправления занимает **271 416 байтов** вместо 292 074 у packed v1 и отличается от SPAR-deflate только на 18 байтов заголовка. Это подтверждает обратимость и практическую пользу удаления ведущих нулей, но не универсальное сжатие произвольных данных. Полный A/B-разбор — `reports/long-coordinate-experiment-report.md`.
+
 ## Атлас формул
 
 `formula-visualize` принимает исходный файл или готовый `sphere-formula` архив и строит PNG: маршрут с точными предсказаниями и поправками на сфере, логарифмическую матрицу байтовых переходов 256×256, а также гистограмму MTF-рангов или байтового остатка. Цвет и размер вершины показывают логарифм частоты символа; длинный маршрут равномерно прореживается только для читаемости изображения.
@@ -145,7 +165,7 @@ AUTO добавляет formula-кандидата через общий выб�
 |---:|---:|---|
 | 0 | 4 | Magic `SPAR` |
 | 4 | 1 | Версия, `1` |
-| 5 | 1 | Codec: `0=raw`, `1=deflate`, `2=sphere`, `3=sphere-context`, `4=sphere-match`, `5=sphere-match-adaptive`, `6=sphere-formula` |
+| 5 | 1 | Codec: `0=raw`, `1=deflate`, `2=sphere`, `3=sphere-context`, `4=sphere-match`, `5=sphere-match-adaptive`, `6=sphere-formula`, `7=pi-recursive`, `8=long-coordinate` |
 | 6 | 1 | Flags, пока `0` |
 | 7 | 1 | ID сферической карты |
 | 8 | 8 | Исходный размер |
@@ -164,6 +184,8 @@ AUTO добавляет formula-кандидата через общий выб�
 - Начальные карты не обучаются на корпусе; адаптация происходит только по уже обработанным переходам.
 - На коротких или малопредсказуемых контекстах обучение частот может стоить больше, чем даёт контекстное разделение.
 - Formula-перебор и пробное кодирование увеличивают время AUTO; подгонка по выборке может пропустить локальную формулу, но не влияет на точность восстановления.
+- `pi-recursive` ограничен 4095 индексами и 4096 проверенными hex-цифрами π; увеличение области поиска повышает время и стоимость индекса, но не гарантирует заданный размер архива.
+- `long-coordinate` пока принимает один блок не больше 1 МиБ; вместимость спирали фиксирована как `2^62`, а групповой справочник диапазонов ещё не реализован.
 - LCG поддерживается только для k=8 и k=16; задача восстановления произвольного LCG modulo 2^32 в этот формат не входит.
 - Поддерживается только сжатие без потерь.
 

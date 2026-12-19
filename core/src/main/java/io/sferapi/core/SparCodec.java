@@ -25,7 +25,9 @@ public final class SparCodec {
         SPHERE_MATCH,
         SPHERE_MATCH_ADAPTIVE,
         SPHERE_FORMULA,
-        SPHERE_FORMULA_ORACLE;
+        SPHERE_FORMULA_ORACLE,
+        PI_RECURSIVE,
+        LONG_COORDINATE;
 
         public static Mode parse(String value) {
             return valueOf(value.trim().replace('-', '_').toUpperCase(Locale.ROOT));
@@ -56,6 +58,35 @@ public final class SparCodec {
         return SphereFormulaCodec.analyze(input, mapId, true);
     }
 
+    /** Explicit bounded recursive pi-index compression; never tried by AUTO. */
+    public static byte[] compressPiRecursive(byte[] input, PiRecursiveOptions options) {
+        return archive(input, new Candidate(Codec.PI_RECURSIVE, 0, PiRecursiveCodec.compress(input, options)));
+    }
+
+    /** Reads the ordered chunk manifest without performing inverse-BBP search. */
+    public static PiRecursiveAnalysis analyzePiRecursive(byte[] archive) throws IOException {
+        ArchiveInfo info = inspect(archive);
+        if (info.codec() != Codec.PI_RECURSIVE) {
+            throw new IOException("Not a pi-recursive archive");
+        }
+        byte[] payload = Arrays.copyOfRange(archive, HEADER_SIZE, archive.length);
+        return PiRecursiveCodec.analyze(payload, Math.toIntExact(info.originalSize()));
+    }
+
+    /** One raw value up to 1 MiB, always encoded as 62-bit spiral coordinates. */
+    public static byte[] compressLongCoordinate(byte[] input) {
+        return archive(input, new Candidate(Codec.LONG_COORDINATE, 0, LongCoordinateCodec.compress(input)));
+    }
+
+    public static LongCoordinateAnalysis analyzeLongCoordinate(byte[] archive) throws IOException {
+        ArchiveInfo info = inspect(archive);
+        if (info.codec() != Codec.LONG_COORDINATE) {
+            throw new IOException("Not a long-coordinate archive");
+        }
+        byte[] payload = Arrays.copyOfRange(archive, HEADER_SIZE, archive.length);
+        return LongCoordinateCodec.analyze(payload, Math.toIntExact(info.originalSize()));
+    }
+
     /** Maps tried by AUTO; the four pi maps differ little because adaptive MTF smooths them. */
     private static final int AUTO_MAP_COUNT = 1;
 
@@ -65,6 +96,12 @@ public final class SparCodec {
         }
         if (mode == Mode.DEFLATE) {
             return archive(input, new Candidate(Codec.DEFLATE, 0, DeflateCodec.compress(input)));
+        }
+        if (mode == Mode.PI_RECURSIVE) {
+            return compressPiRecursive(input, PiRecursiveOptions.defaults());
+        }
+        if (mode == Mode.LONG_COORDINATE) {
+            return compressLongCoordinate(input);
         }
 
         boolean auto = mode == Mode.AUTO;
@@ -157,6 +194,12 @@ public final class SparCodec {
             }
             case SPHERE_FORMULA -> {
                 restored = SphereFormulaCodec.decompress(payload, info.mapId(), originalSize);
+            }
+            case PI_RECURSIVE -> {
+                restored = PiRecursiveCodec.decompress(payload, originalSize);
+            }
+            case LONG_COORDINATE -> {
+                restored = LongCoordinateCodec.decompress(payload, originalSize);
             }
             default -> throw new IOException("Unsupported codec");
         }

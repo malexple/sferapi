@@ -45,7 +45,9 @@ class SpherePngRendererTest {
                 {"sphere-match", "SPHERE_MATCH"},
                 {"sphere-match-adaptive", "SPHERE_MATCH_ADAPTIVE"},
                 {"sphere-formula", "SPHERE_FORMULA"},
-                {"sphere-formula-oracle", "SPHERE_FORMULA"}
+                {"sphere-formula-oracle", "SPHERE_FORMULA"},
+                {"pi-recursive", "PI_RECURSIVE"},
+                {"long-coordinate", "LONG_COORDINATE"}
         };
         for (String[] mode : modes) {
             Path archive = temporaryDirectory.resolve(mode[0] + ".spar");

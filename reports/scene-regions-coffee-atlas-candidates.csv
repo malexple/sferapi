@@ -1,0 +1,11 @@
+file,block,offset,length,family_id,family,residual_kind,residual,parameters,parameter_bytes,residual_bytes,total_bytes,selected
+"coffee.bmp",0,0,720054,16,"scene-regions",3,"contextual","size=600x400; regions=64; depth=3",4753,522303,527064,true
+"coffee.bmp",0,0,720054,5,"linear",1,"arithmetic","a=1; b=47; seed=66",3,575420,575431,false
+"coffee.bmp",0,0,720054,5,"linear",1,"arithmetic","a=3; b=253; seed=66",3,575420,575431,false
+"coffee.bmp",0,0,720054,0,"ranks",1,"arithmetic","—",0,580406,580414,false
+"coffee.bmp",0,0,720054,11,"ar2",1,"arithmetic","a1=4180; a2=3977; b=814406; seeds=66,77",9,580654,580671,false
+"coffee.bmp",0,0,720054,11,"ar2",1,"arithmetic","a1=10965; a2=-16384; b=2148526; seeds=66,77",10,610236,610254,false
+"coffee.bmp",0,0,720054,15,"scene-discovery",3,"contextual","size=600x400; shapes=0; modes=3,4,1; periods=45,280,280",165,614848,615021,false
+"coffee.bmp",0,0,720054,5,"linear",1,"arithmetic","a=2; b=2; seed=66",3,624677,624688,false
+"coffee.bmp",0,0,720054,4,"period",1,"arithmetic","p=3",4,626279,626291,false
+"coffee.bmp",0,0,720054,5,"linear",3,"contextual","a=0; b=2; seed=66",3,651679,651690,false

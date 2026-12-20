@@ -40,6 +40,9 @@ class SparCodecTest {
     @Test
     void roundTripsEveryMode() throws Exception {
         for (SparCodec.Mode mode : SparCodec.Mode.values()) {
+            if (mode == SparCodec.Mode.PI_TOR_WINDOW) {
+                continue; // Explicit bounded-window experiment: arbitrary input is intentionally rejected.
+            }
             byte[] archive = SparCodec.compress(TEXT, mode);
             assertArrayEquals(TEXT, SparCodec.decompress(archive), mode.name());
         }
@@ -51,6 +54,9 @@ class SparCodecTest {
         new Random(123456789).nextBytes(random);
         for (byte[] input : Arrays.asList(new byte[0], random)) {
             for (SparCodec.Mode mode : SparCodec.Mode.values()) {
+            if (mode == SparCodec.Mode.PI_TOR_WINDOW) {
+                continue; // Explicit bounded-window experiment: arbitrary input is intentionally rejected.
+            }
                 byte[] archive = SparCodec.compress(input, mode);
                 assertArrayEquals(input, SparCodec.decompress(archive), mode.name());
             }
@@ -65,6 +71,9 @@ class SparCodecTest {
                 input[index] = (byte) (index * 37 + 11);
             }
             for (SparCodec.Mode mode : SparCodec.Mode.values()) {
+            if (mode == SparCodec.Mode.PI_TOR_WINDOW) {
+                continue; // Explicit bounded-window experiment: arbitrary input is intentionally rejected.
+            }
                 byte[] archive = SparCodec.compress(input, mode);
                 assertArrayEquals(input, SparCodec.decompress(archive), mode.name() + " size=" + size);
             }

@@ -27,7 +27,8 @@ public final class SparCodec {
         SPHERE_FORMULA,
         SPHERE_FORMULA_ORACLE,
         PI_RECURSIVE,
-        LONG_COORDINATE;
+        LONG_COORDINATE,
+        PI_TOR_WINDOW;
 
         public static Mode parse(String value) {
             return valueOf(value.trim().replace('-', '_').toUpperCase(Locale.ROOT));
@@ -87,6 +88,21 @@ public final class SparCodec {
         return LongCoordinateCodec.analyze(payload, Math.toIntExact(info.originalSize()));
     }
 
+    /** Explicit power-window inverse-BBP experiment backed by Apfloat; never tried by AUTO. */
+    public static byte[] compressPiTorWindow(byte[] input, PiTorWindowOptions options) {
+        return archive(input, new Candidate(Codec.PI_TOR_WINDOW, 0,
+                PiTorWindowCodec.compress(input, options)));
+    }
+
+    public static PiTorWindowAnalysis analyzePiTorWindow(byte[] archive) throws IOException {
+        ArchiveInfo info = inspect(archive);
+        if (info.codec() != Codec.PI_TOR_WINDOW) {
+            throw new IOException("Not a pi-tor-window archive");
+        }
+        byte[] payload = Arrays.copyOfRange(archive, HEADER_SIZE, archive.length);
+        return PiTorWindowCodec.analyze(payload, Math.toIntExact(info.originalSize()));
+    }
+
     /** Maps tried by AUTO; the four pi maps differ little because adaptive MTF smooths them. */
     private static final int AUTO_MAP_COUNT = 1;
 
@@ -102,6 +118,9 @@ public final class SparCodec {
         }
         if (mode == Mode.LONG_COORDINATE) {
             return compressLongCoordinate(input);
+        }
+        if (mode == Mode.PI_TOR_WINDOW) {
+            return compressPiTorWindow(input, PiTorWindowOptions.defaults());
         }
 
         boolean auto = mode == Mode.AUTO;
@@ -200,6 +219,9 @@ public final class SparCodec {
             }
             case LONG_COORDINATE -> {
                 restored = LongCoordinateCodec.decompress(payload, originalSize);
+            }
+            case PI_TOR_WINDOW -> {
+                restored = PiTorWindowCodec.decompress(payload, originalSize);
             }
             default -> throw new IOException("Unsupported codec");
         }

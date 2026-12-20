@@ -30,6 +30,8 @@ java -jar cli/build/libs/cli-0.8.0.jar compress input.bin output.spar pi-recursi
 java -jar cli/build/libs/cli-0.8.0.jar pi-recursive-info output.spar
 java -jar cli/build/libs/cli-0.8.0.jar compress raw-1m.bin coordinates.spar long-coordinate
 java -jar cli/build/libs/cli-0.8.0.jar long-coordinate-info coordinates.spar
+java -jar cli/build/libs/cli-0.8.0.jar compress index.bin window.spar pi-tor-window --anchor-exponent 4 --radius 10
+java -jar cli/build/libs/cli-0.8.0.jar pi-tor-window-info window.spar
 java -jar cli/build/libs/cli-0.8.0.jar decompress output.spar restored.txt
 java -jar cli/build/libs/cli-0.8.0.jar compress input.txt output.spar sphere --image sphere.png --steps 160
 java -jar cli/build/libs/cli-0.8.0.jar visualize output.spar sphere-from-archive.png
@@ -44,7 +46,7 @@ java -jar cli/build/libs/cli-0.8.0.jar formula-report benchmark-data reports/for
 java -jar cli/build/libs/cli-0.8.0.jar formula-oracle-report benchmark-data/images reports/generative-scene-atlas.md reports/generative-scene-atlas-images
 ```
 
-Режимы `auto`, `raw`, `deflate`, `sphere`, `sphere-context`, `sphere-match`, `sphere-match-adaptive`, `sphere-formula`. Отдельный `sphere-formula-oracle` включает known-generator family 12 и предназначен только для контрольного proof-of-concept; его результаты нельзя смешивать с общим benchmark. Экспериментальные `pi-recursive` и `long-coordinate` также вызываются только явно и не входят в AUTO; chunk/search-параметры первого перечислены в usage. Команда `bench` сравнивает Raw, Deflate, GZIP и все общие кодеки SPAR: размер, относительный коэффициент, время кодирования и декодирования, точность round-trip. Если установлен 7-Zip, добавляются 7z-LZMA2 и 7z-PPMd. Путь к исполняемому файлу можно задать через `SFERAPI_7ZIP`. Команда `report` формирует Markdown по всему каталогу тестового корпуса без generator-assisted family 12, включая отдельную таблицу различий context, match и Deflate. Это однопроходные прикладные замеры, а не JMH-бенчмарк.
+Режимы `auto`, `raw`, `deflate`, `sphere`, `sphere-context`, `sphere-match`, `sphere-match-adaptive`, `sphere-formula`. Отдельный `sphere-formula-oracle` включает known-generator family 12 и предназначен только для контрольного proof-of-concept; его результаты нельзя смешивать с общим benchmark. Экспериментальные `pi-recursive`, `long-coordinate` и `pi-tor-window` также вызываются только явно и не входят в AUTO; chunk/search-параметры первого и координатное окно последнего перечислены в usage. Команда `bench` сравнивает Raw, Deflate, GZIP и все общие кодеки SPAR: размер, относительный коэффициент, время кодирования и декодирования, точность round-trip. Если установлен 7-Zip, добавляются 7z-LZMA2 и 7z-PPMd. Путь к исполняемому файлу можно задать через `SFERAPI_7ZIP`. Команда `report` формирует Markdown по всему каталогу тестового корпуса без generator-assisted family 12, включая отдельную таблицу различий context, match и Deflate. Это однопроходные прикладные замеры, а не JMH-бенчмарк.
 
 ## Тестовый корпус
 
@@ -148,6 +150,16 @@ AUTO добавляет formula-кандидата через общий выб�
 Доступны packed-62, Deflate(packed-62), byte-aligned и Deflate(byte-aligned); выбирается меньший полный payload. Byte-aligned режим не сдвигает исходные байтовые границы и поэтому сохраняет LZ-совпадения. `long-coordinate-info` показывает numericBits, число координат и размер потока. Режим не участвует в AUTO и не использует π, BBP или рекурсию, чтобы изолировать именно координатное преобразование.
 
 Random 1 МиБ проходит через **135 301 координату** и занимает **1 048 622 байта** (overhead 46). Нули 1 МиБ занимают **39 байтов**. Вход с ведущими нулями и 1000-байтовым random tail занимает **1 042 байта** — на **39 байтов меньше прежнего AUTO** и на 326 меньше 7z-LZMA2. Текст после byte-aligned исправления занимает **271 416 байтов** вместо 292 074 у packed v1 и отличается от SPAR-deflate только на 18 байтов заголовка. Это подтверждает обратимость и практическую пользу удаления ведущих нулей, но не универсальное сжатие произвольных данных. Полный A/B-разбор — `reports/long-coordinate-experiment-report.md`.
+
+## Apfloat и окно обратного BBP-поиска в T1
+
+`pi-tor-window` (codec ID `9`) соединяет число-индекс, иерархическую координату и три значения π в одном decoder-пути. Весь вход до 1 МиБ интерпретируется как беззнаковый `Apint`. Вместимость спирали равна `C=2^62`; заданная ёмкость первого тора `T1=C^C=(2^62)^(2^62)` хранится символически и никогда не материализуется. Для неё достаточно вычислить binary exponent `62*C` и bit length `62*C+1`. Опция `--anchor-exponent 50 --radius 10` задаёт окно `t1=2^50±10`; обе границы и все 21 кандидат представимы через Apfloat.
+
+Архив содержит исходную длину, показатель опоры, радиус, по две hex-цифры π для `i−1`, `i`, `i+1`, четыре байта SHA-256 индекса и collision rank. Raw, полный индекс, его смещение и полный список координат не сохраняются. Decoder перебирает кандидатов внутри окна, заново вычисляет BBP-тройку и хеш и восстанавливает число только при совпадении; затем исходная длина возвращает ведущие нули, а SPAR проверяет CRC32C. Raw-fallback отсутствует: индекс вне окна отклоняется.
+
+Новый `ApfloatPiHex` использует `ApintMath.modPow()` и fixed-point radix-16 арифметику Apfloat вместо старого `int offset` и `double`. Это устраняет ограничение типа, но не убирает O(i) сумму BBP. Поэтому decoder ограничен позицией 4096: `2^50±10` проверено как точное координатное окно, но не как выполненный BBP-запрос. Такой запрос завершается явной ошибкой, а не скрытым сохранением данных. Положительный round-trip 1 МиБ относится к входу с ведущими нулями и маленьким числовым индексом; random 1 МиБ этим экспериментом не сжимается и не выдаётся за успех. Apfloat 1.16.0 подключён только как зависимость core для этого эксперимента; SPAR v1, codec ID 0–8 и AUTO не изменены.
+
+Полный архив контроля `i=20` занимает **43 байта** вместо одного исходного, `i=256` — **43** вместо двух, `i=4096` — также **43** вместо двух. Это подтверждает механизм, а не выгодное сжатие маленьких значений. Вход из 1 МиБ ведущих нулей с последним байтом `20` занимает **45 байт полного SPAR** и побайтово восстанавливается через BBP-поиск; дополнительные два байта относительно малого контроля кодируют исходную длину. Проверки находятся в `ApfloatPiHexTest`, `PiTorWindowCodecTest` и `PiTorWindowCliTest`.
 
 ## Атлас формул
 

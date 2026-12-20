@@ -7,6 +7,8 @@ import io.sferapi.core.FormulaAnalysis;
 import io.sferapi.core.LongCoordinateAnalysis;
 import io.sferapi.core.PiRecursiveAnalysis;
 import io.sferapi.core.PiRecursiveOptions;
+import io.sferapi.core.PiTorWindowAnalysis;
+import io.sferapi.core.PiTorWindowOptions;
 import io.sferapi.core.SparCodec;
 import io.sferapi.core.SphereRouteTransform;
 import io.sferapi.core.SphereRouteTransform.RouteMetrics;
@@ -64,6 +66,7 @@ public final class SferaCli {
             case "visualize" -> visualize(args);
             case "pi-recursive-info" -> piRecursiveInfo(args);
             case "long-coordinate-info" -> longCoordinateInfo(args);
+            case "pi-tor-window-info" -> piTorWindowInfo(args);
             case "bench" -> {
                 if (args.length < 2) {
                     throw new IllegalArgumentException("bench requires at least one input file");
@@ -131,6 +134,10 @@ public final class SferaCli {
         int maxDepth = piDefaults.maxDepth();
         int sectors = piDefaults.sectors();
         boolean customPiOptions = false;
+        PiTorWindowOptions torDefaults = PiTorWindowOptions.defaults();
+        long anchorExponent = torDefaults.anchorExponent();
+        int torRadius = torDefaults.radius();
+        boolean customTorOptions = false;
         while (index < args.length) {
             switch (args[index++]) {
                 case "--image" -> {
@@ -173,6 +180,20 @@ public final class SferaCli {
                     sectors = parseNonNegativeInt(args[index++], "sectors");
                     customPiOptions = true;
                 }
+                case "--anchor-exponent" -> {
+                    if (index >= args.length) {
+                        throw new IllegalArgumentException("--anchor-exponent requires a non-negative exponent");
+                    }
+                    anchorExponent = parseNonNegativeLong(args[index++], "anchor exponent");
+                    customTorOptions = true;
+                }
+                case "--radius" -> {
+                    if (index >= args.length) {
+                        throw new IllegalArgumentException("--radius requires a candidate radius");
+                    }
+                    torRadius = parseNonNegativeInt(args[index++], "radius");
+                    customTorOptions = true;
+                }
                 default -> throw new IllegalArgumentException("Unknown compress option: " + args[index - 1]);
             }
         }
@@ -181,10 +202,19 @@ public final class SferaCli {
         if (customPiOptions && mode != SparCodec.Mode.PI_RECURSIVE) {
             throw new IllegalArgumentException("Pi chunk/search options require pi-recursive mode");
         }
-        byte[] archive = mode == SparCodec.Mode.PI_RECURSIVE
-                ? SparCodec.compressPiRecursive(original,
-                        new PiRecursiveOptions(chunkSize, searchLimit, maxDepth, sectors))
-                : SparCodec.compress(original, mode);
+        if (customTorOptions && mode != SparCodec.Mode.PI_TOR_WINDOW) {
+            throw new IllegalArgumentException("Anchor/radius options require pi-tor-window mode");
+        }
+        byte[] archive;
+        if (mode == SparCodec.Mode.PI_RECURSIVE) {
+            archive = SparCodec.compressPiRecursive(original,
+                    new PiRecursiveOptions(chunkSize, searchLimit, maxDepth, sectors));
+        } else if (mode == SparCodec.Mode.PI_TOR_WINDOW) {
+            archive = SparCodec.compressPiTorWindow(original,
+                    new PiTorWindowOptions(anchorExponent, torRadius));
+        } else {
+            archive = SparCodec.compress(original, mode);
+        }
         Files.write(Path.of(args[2]), archive);
         ArchiveInfo info = SparCodec.inspect(archive);
         System.out.printf(Locale.ROOT,
@@ -208,6 +238,15 @@ public final class SferaCli {
                     "Long coordinates: numericBits=%d; coordinates=%d; capacity=2^%d; packed=%d; stored=%d; method=%s%n",
                     analysis.numericBits(), analysis.coordinateCount(), analysis.sectorsPerSpiralBits(),
                     analysis.packedCoordinateBytes(), analysis.storedCoordinateBytes(), analysis.methodName());
+        }
+
+        if (info.codec() == Codec.PI_TOR_WINDOW) {
+            PiTorWindowAnalysis analysis = SparCodec.analyzePiTorWindow(archive);
+            System.out.printf(Locale.ROOT,
+                    "Pi T1 window: t1=%s +/- %d; candidates=%d; pi=(%s,%s,%s); rank=%d; BBP-bound=%d; S=%s; T1=%s%n",
+                    analysis.anchor(), analysis.radius(), analysis.candidateCount(), analysis.leftPi(),
+                    analysis.centerPi(), analysis.rightPi(), analysis.collisionRank(),
+                    analysis.bbpWorkBound(), analysis.spiralCapacity(), analysis.t1Capacity());
         }
 
         if (image != null) {
@@ -243,6 +282,18 @@ public final class SferaCli {
                 analysis.originalBytes(), analysis.numericBits(), analysis.coordinateCount(),
                 analysis.sectorsPerSpiralBits(), analysis.packedCoordinateBytes(),
                 analysis.storedCoordinateBytes(), analysis.methodName());
+    }
+
+    private static void piTorWindowInfo(String[] args) throws Exception {
+        requireArguments(args, 2, 2);
+        byte[] archive = Files.readAllBytes(Path.of(args[1]));
+        PiTorWindowAnalysis analysis = SparCodec.analyzePiTorWindow(archive);
+        System.out.printf(Locale.ROOT,
+                "Raw=%d bytes; t1=%s +/- %d; candidates=%d; pi[i-1]=%s; pi[i]=%s; pi[i+1]=%s; rank=%d%n",
+                analysis.originalBytes(), analysis.anchor(), analysis.radius(), analysis.candidateCount(),
+                analysis.leftPi(), analysis.centerPi(), analysis.rightPi(), analysis.collisionRank());
+        System.out.printf(Locale.ROOT, "S=%s; T1=%s (symbolic); BBP O(index) bound=%d; payload=%d bytes%n",
+                analysis.spiralCapacity(), analysis.t1Capacity(), analysis.bbpWorkBound(), analysis.payloadBytes());
     }
 
     private static void visualize(String[] args) throws Exception {
@@ -283,6 +334,18 @@ public final class SferaCli {
             int parsed = Integer.parseInt(value);
             if (parsed < 0 || ("steps".equals(name) && parsed == 0)) {
                 throw new IllegalArgumentException(name + " must be positive" + ("steps".equals(name) ? "" : " or zero"));
+            }
+            return parsed;
+        } catch (NumberFormatException exception) {
+            throw new IllegalArgumentException("Invalid " + name + ": " + value, exception);
+        }
+    }
+
+    private static long parseNonNegativeLong(String value, String name) {
+        try {
+            long parsed = Long.parseLong(value);
+            if (parsed < 0) {
+                throw new IllegalArgumentException(name + " must be zero or positive");
             }
             return parsed;
         } catch (NumberFormatException exception) {
@@ -867,10 +930,12 @@ public final class SferaCli {
     private static void printUsage() {
         System.out.println("SferaPi 0.8.0 — SPAR research codec");
         System.out.println("Usage:");
-        System.out.println("  compress <input> <output.spar> [auto|raw|deflate|sphere|sphere-context|sphere-match|sphere-match-adaptive|sphere-formula|sphere-formula-oracle|pi-recursive|long-coordinate] [--image sphere.png] [--steps N]");
+        System.out.println("  compress <input> <output.spar> [auto|raw|deflate|sphere|sphere-context|sphere-match|sphere-match-adaptive|sphere-formula|sphere-formula-oracle|pi-recursive|long-coordinate|pi-tor-window] [--image sphere.png] [--steps N]");
         System.out.println("  pi-recursive options: --chunk-size N --search-limit N --max-depth N --sectors N");
         System.out.println("  pi-recursive-info <archive.spar>");
         System.out.println("  long-coordinate-info <archive.spar>");
+        System.out.println("  pi-tor-window options: --anchor-exponent N --radius N (defaults: 50 and 10; real BBP bound 4096)");
+        System.out.println("  pi-tor-window-info <archive.spar>");
         System.out.println("  decompress <input.spar> <output>");
         System.out.println("  visualize <input|archive.spar> <sphere.png> [mapId] [steps]");
         System.out.println("  bench <input> [more inputs...]");

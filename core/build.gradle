@@ -1,1 +1,5 @@
 // Core contains the SPAR container, reversible transforms and compression codecs.
+dependencies {
+    // Arbitrary-precision indexes and modular powers for the explicit pi-tor-window experiment.
+    implementation 'org.apfloat:apfloat:1.16.0'
+}

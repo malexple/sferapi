@@ -12,7 +12,8 @@ public enum Codec {
     SPHERE_MATCH_ADAPTIVE(5, "sphere-match-adaptive"),
     SPHERE_FORMULA(6, "sphere-formula"),
     PI_RECURSIVE(7, "pi-recursive"),
-    LONG_COORDINATE(8, "long-coordinate");
+    LONG_COORDINATE(8, "long-coordinate"),
+    PI_TOR_WINDOW(9, "pi-tor-window");
 
     private final int id;
     private final String cliName;
